@@ -1,6 +1,8 @@
 mod device_row;
 mod paired_row;
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::mpsc as std_mpsc;
 use std::thread;
 use std::time::Duration;
@@ -110,6 +112,7 @@ pub struct BluetoothApp {
     primary_color_buffer: gtk::EntryBuffer,
     secondary_color_buffer: gtk::EntryBuffer,
     settings_guard: bool,
+    close_on_focus_loss_flag: Rc<Cell<bool>>,
 }
 
 #[derive(Debug)]
@@ -174,7 +177,6 @@ impl SimpleComponent for BluetoothApp {
             #[name = "shell"]
             gtk::Box {
                 set_orientation: gtk::Orientation::Vertical,
-                set_margin_all: 14,
                 add_css_class: "bt-menu-shell",
 
                 #[name = "stack"]
@@ -189,7 +191,9 @@ impl SimpleComponent for BluetoothApp {
                     // ==================== PÁGINA PRINCIPAL ====================
                     add_named[Some("main")] = &gtk::Box {
                         set_orientation: gtk::Orientation::Vertical,
-                        set_spacing: 10,
+                        #[watch]
+                        set_spacing: model.config.spacing,
+                        set_margin_all: 14,
 
                         // Cabeçalho
                         gtk::Box {
@@ -288,7 +292,7 @@ impl SimpleComponent for BluetoothApp {
                                 set_tooltip_text: Some(i18n::t(model.config.language).options_tooltip),
 
                                 #[wrap(Some)]
-                                set_popover: popover = &gtk::Popover {
+                                set_popover: menu_popover = &gtk::Popover {
                                     add_css_class: "bt-menu-popover",
 
                                     gtk::Box {
@@ -300,8 +304,8 @@ impl SimpleComponent for BluetoothApp {
                                             set_label: i18n::t(model.config.language).menu_paired_devices,
                                             set_has_frame: false,
                                             add_css_class: "bt-popover-btn",
-                                            connect_clicked[sender, popover] => move |_| {
-                                                popover.popdown();
+                                            connect_clicked[sender, menu_popover] => move |_| {
+                                                menu_popover.popdown();
                                                 sender.input(AppMsg::Navigate(ActivePage::PairedDevices));
                                             },
                                         },
@@ -311,8 +315,8 @@ impl SimpleComponent for BluetoothApp {
                                             set_label: i18n::t(model.config.language).menu_settings,
                                             set_has_frame: false,
                                             add_css_class: "bt-popover-btn",
-                                            connect_clicked[sender, popover] => move |_| {
-                                                popover.popdown();
+                                            connect_clicked[sender, menu_popover] => move |_| {
+                                                menu_popover.popdown();
                                                 sender.input(AppMsg::Navigate(ActivePage::Settings));
                                             },
                                         },
@@ -322,8 +326,8 @@ impl SimpleComponent for BluetoothApp {
                                             set_label: i18n::t(model.config.language).menu_about,
                                             set_has_frame: false,
                                             add_css_class: "bt-popover-btn",
-                                            connect_clicked[sender, popover] => move |_| {
-                                                popover.popdown();
+                                            connect_clicked[sender, menu_popover] => move |_| {
+                                                menu_popover.popdown();
                                                 sender.input(AppMsg::Navigate(ActivePage::About));
                                             },
                                         },
@@ -442,7 +446,9 @@ impl SimpleComponent for BluetoothApp {
                     // ==================== DISPOSITIVOS PAREADOS ====================
                     add_named[Some("paired")] = &gtk::Box {
                         set_orientation: gtk::Orientation::Vertical,
-                        set_spacing: 10,
+                        #[watch]
+                        set_spacing: model.config.spacing,
+                        set_margin_all: 14,
 
                         gtk::Box {
                             set_orientation: gtk::Orientation::Horizontal,
@@ -490,7 +496,9 @@ impl SimpleComponent for BluetoothApp {
                     // ==================== PERSONALIZAÇÃO ====================
                     add_named[Some("settings")] = &gtk::Box {
                         set_orientation: gtk::Orientation::Vertical,
-                        set_spacing: 10,
+                        #[watch]
+                        set_spacing: model.config.spacing,
+                        set_margin_all: 14,
 
                         gtk::Box {
                             set_orientation: gtk::Orientation::Horizontal,
@@ -1068,6 +1076,7 @@ impl SimpleComponent for BluetoothApp {
                     add_named[Some("about")] = &gtk::Box {
                         set_orientation: gtk::Orientation::Vertical,
                         set_spacing: 12,
+                        set_margin_all: 14,
 
                         gtk::Box {
                             set_orientation: gtk::Orientation::Horizontal,
@@ -1171,6 +1180,8 @@ impl SimpleComponent for BluetoothApp {
         let primary_color_buffer = gtk::EntryBuffer::new(Some(&config.primary_color));
         let secondary_color_buffer = gtk::EntryBuffer::new(Some(&config.secondary_color));
 
+        let close_on_focus_loss_flag = Rc::new(Cell::new(config.close_on_focus_loss));
+
         let model = Self {
             config,
             cmd_tx,
@@ -1189,6 +1200,7 @@ impl SimpleComponent for BluetoothApp {
             primary_color_buffer,
             secondary_color_buffer,
             settings_guard: false,
+            close_on_focus_loss_flag: Rc::clone(&close_on_focus_loss_flag),
         };
 
         let devices_list = model.devices_factory.widget();
@@ -1197,25 +1209,31 @@ impl SimpleComponent for BluetoothApp {
 
         update_visibility_dropdown_labels(&widgets.visibility_dropdown, model.config.language);
 
-        let focus_flag = model.config.close_on_focus_loss;
-        let active_page_win = root.clone();
-        // Usa check simples via is_active_notify respeitando alteração dinâmica em config
-        let _ = focus_flag;
-        active_page_win.connect_is_active_notify(move |win| {
-            // Lido a partir do arquivo salvo se alterado em runtime? Não: usamos propriedade no widget via data ou flag;
-            // para evitar I/O no evento de foco, verificamos o título/dados ou fechamos conforme estado atual.
-            if !win.is_active() && win.is_visible() {
-                // O fechamento real respeita `close_on_focus_loss` armazenado via `set_focus_loss_flag`.
-                if unsafe { win.data::<bool>("close_on_focus_loss") }
-                    .is_none_or(|ptr| unsafe { *ptr.as_ref() })
+        let was_active = Cell::new(false);
+        let popover_ref = widgets.menu_popover.clone();
+        let flag_focus = Rc::clone(&close_on_focus_loss_flag);
+        root.connect_is_active_notify(move |win| {
+            if win.is_active() {
+                was_active.set(true);
+            } else if flag_focus.get() && was_active.get() && !popover_ref.is_visible() {
+                win.close();
+            }
+        });
+
+        let win_weak = root.downgrade();
+        let flag_popover = Rc::clone(&close_on_focus_loss_flag);
+        widgets.menu_popover.connect_closed(move |_| {
+            let win_weak = win_weak.clone();
+            let flag = Rc::clone(&flag_popover);
+            gtk::glib::idle_add_local_once(move || {
+                if flag.get()
+                    && let Some(win) = win_weak.upgrade()
+                    && !win.is_active()
                 {
                     win.close();
                 }
-            }
+            });
         });
-        unsafe {
-            root.set_data("close_on_focus_loss", model.config.close_on_focus_loss);
-        }
 
         ComponentParts { model, widgets }
     }
@@ -1504,6 +1522,7 @@ impl SimpleComponent for BluetoothApp {
             }
             AppMsg::SetCloseOnFocusLoss(v) => {
                 self.config.close_on_focus_loss = v;
+                self.close_on_focus_loss_flag.set(v);
                 self.config.save();
             }
             AppMsg::OpenConfigFile => {
@@ -1544,11 +1563,6 @@ impl SimpleComponent for BluetoothApp {
         }
 
         apply_layer_anchor(&widgets.main_window, &self.config);
-        unsafe {
-            widgets
-                .main_window
-                .set_data("close_on_focus_loss", self.config.close_on_focus_loss);
-        }
     }
 }
 
