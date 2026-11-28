@@ -1,10 +1,13 @@
 mod dbus;
 
+use std::io::{self, Write};
 use std::time::Duration;
 
 use clap::{Parser, Subcommand};
+use dbus::agent::{AgentError, AgentEvent, register_agent, unregister_agent};
 use dbus::bluetooth::{BluetoothDevice, BluetoothManager};
 use futures::StreamExt;
+use tokio::sync::mpsc;
 use tracing_subscriber::EnvFilter;
 use zbus::MatchRule;
 
@@ -37,6 +40,47 @@ enum Command {
         #[arg(long, default_value_t = 5)]
         duration: u64,
     },
+    /// Configura a visibilidade (Discoverable) do adaptador
+    Discoverable {
+        /// "on", "off" ou "temp"
+        mode: String,
+        /// Timeout em segundos (0 = infinito)
+        #[arg(long)]
+        timeout: Option<u32>,
+    },
+    /// Altera o nome (Alias) do adaptador ou de um dispositivo pareado
+    Rename {
+        /// Novo nome (Alias)
+        alias: String,
+        /// MAC ou nome do dispositivo (se omitido, renomeia o adaptador)
+        #[arg(long)]
+        device: Option<String>,
+    },
+    /// Conecta a um dispositivo por MAC ou nome
+    Connect { target: String },
+    /// Desconecta um dispositivo por MAC ou nome
+    Disconnect { target: String },
+    /// Pareia com um dispositivo (com suporte interativo a PIN/Passkey)
+    Pair {
+        target: String,
+        /// Não marcar como Trusted automaticamente após parear
+        #[arg(long)]
+        no_trust: bool,
+    },
+    /// Remove (esquece) um dispositivo pareado
+    Remove { target: String },
+    /// Marca ou desmarca um dispositivo como confiável (Trusted)
+    Trust {
+        target: String,
+        /// "on" ou "off"
+        state: String,
+    },
+    /// Bloqueia ou desbloqueia um dispositivo (Blocked)
+    Block {
+        target: String,
+        /// "on" ou "off"
+        state: String,
+    },
     /// Escuta eventos D-Bus do BlueZ em tempo real
     Watch,
 }
@@ -58,14 +102,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     match command {
         Command::List => print_snapshot(&manager).await?,
         Command::Power { state } => {
-            let powered = parse_on_off(&state).ok_or_else(|| {
-                format!("Estado inválido '{state}'. Use 'on' ou 'off'.")
-            })?;
+            let powered = parse_on_off(&state)?;
             manager.set_powered(powered).await?;
-            println!(
-                "Bluetooth {}.",
-                if powered { "ligado" } else { "desligado" }
-            );
+            println!("Bluetooth {}.", if powered { "ligado" } else { "desligado" });
         }
         Command::Scan { duration } => {
             println!("Escaneando por {duration}s...");
@@ -74,18 +113,191 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let _ = manager.stop_discovery().await;
             print_snapshot(&manager).await?;
         }
+        Command::Discoverable { mode, timeout } => match mode.to_lowercase().as_str() {
+            "on" => {
+                manager.set_discoverable(true, Some(timeout.unwrap_or(0))).await?;
+                println!("Visibilidade ativada.");
+            }
+            "off" => {
+                manager.set_discoverable(false, timeout).await?;
+                println!("Visibilidade desativada.");
+            }
+            "temp" => {
+                let secs = timeout.unwrap_or(120);
+                manager.set_discoverable(true, Some(secs)).await?;
+                println!("Visibilidade temporária ativada por {secs}s.");
+            }
+            _ => return Err(format!("Modo inválido '{mode}'. Use 'on', 'off' ou 'temp'.").into()),
+        },
+        Command::Rename { alias, device } => {
+            if let Some(target) = device {
+                let path = manager.resolve_device_path(&target).await?;
+                manager.set_device_alias(path.as_ref(), &alias).await?;
+                println!("Dispositivo renomeado para '{alias}'.");
+            } else {
+                manager.set_adapter_alias(&alias).await?;
+                println!("Adaptador renomeado para '{alias}'.");
+            }
+        }
+        Command::Connect { target } => {
+            let path = manager.resolve_device_path(&target).await?;
+            manager.connect_device(path.as_ref()).await?;
+            println!("Conectado a '{target}'.");
+        }
+        Command::Disconnect { target } => {
+            let path = manager.resolve_device_path(&target).await?;
+            manager.disconnect_device(path.as_ref()).await?;
+            println!("Desconectado de '{target}'.");
+        }
+        Command::Pair { target, no_trust } => {
+            pair_interactive(&manager, &target, !no_trust).await?;
+        }
+        Command::Remove { target } => {
+            let path = manager.resolve_device_path(&target).await?;
+            manager.remove_device(path.as_ref()).await?;
+            println!("Dispositivo '{target}' removido.");
+        }
+        Command::Trust { target, state } => {
+            let trusted = parse_on_off(&state)?;
+            let path = manager.resolve_device_path(&target).await?;
+            manager.set_trusted(path.as_ref(), trusted).await?;
+            println!("Trusted={trusted} aplicado a '{target}'.");
+        }
+        Command::Block { target, state } => {
+            let blocked = parse_on_off(&state)?;
+            let path = manager.resolve_device_path(&target).await?;
+            manager.set_blocked(path.as_ref(), blocked).await?;
+            println!("Blocked={blocked} aplicado a '{target}'.");
+        }
         Command::Watch => watch_events(&manager).await?,
     }
 
     Ok(())
 }
 
-fn parse_on_off(value: &str) -> Option<bool> {
+fn parse_on_off(value: &str) -> Result<bool, String> {
     match value.to_lowercase().as_str() {
-        "on" | "1" | "true" => Some(true),
-        "off" | "0" | "false" => Some(false),
-        _ => None,
+        "on" | "1" | "true" => Ok(true),
+        "off" | "0" | "false" => Ok(false),
+        _ => Err(format!("Estado inválido '{value}'. Use 'on' ou 'off'.")),
     }
+}
+
+async fn pair_interactive(
+    manager: &BluetoothManager,
+    target: &str,
+    auto_trust: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let path = manager.resolve_device_path(target).await?;
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    register_agent(manager.connection(), tx).await?;
+
+    let agent_task = tokio::spawn(async move {
+        while let Some(event) = rx.recv().await {
+            handle_cli_agent_event(event).await;
+        }
+    });
+
+    println!("Pareando com '{target}'...");
+    let result = manager.pair_device(path.as_ref(), auto_trust).await;
+    let _ = unregister_agent(manager.connection()).await;
+    agent_task.abort();
+
+    result?;
+    println!("Pareamento concluído com '{target}'.");
+    Ok(())
+}
+
+async fn handle_cli_agent_event(event: AgentEvent) {
+    match event {
+        AgentEvent::RequestConfirmation {
+            device,
+            passkey,
+            responder,
+        } => {
+            let answer = prompt_line(&format!(
+                "Confirmar código {passkey:06} para {}? [s/N]: ",
+                device.as_str()
+            ))
+            .await;
+            let ok = matches!(answer.to_lowercase().as_str(), "s" | "sim" | "y" | "yes");
+            let _ = responder.send(if ok {
+                Ok(())
+            } else {
+                Err(AgentError::Rejected("Rejeitado pelo usuário".to_string()))
+            });
+        }
+        AgentEvent::RequestPinCode { device, responder } => {
+            let pin = prompt_line(&format!("Digite o PIN para {}: ", device.as_str())).await;
+            let _ = responder.send(if pin.is_empty() {
+                Err(AgentError::Canceled("PIN vazio".to_string()))
+            } else {
+                Ok(pin)
+            });
+        }
+        AgentEvent::RequestPasskey { device, responder } => {
+            let raw = prompt_line(&format!("Digite a passkey numérica para {}: ", device.as_str())).await;
+            let res = raw
+                .parse::<u32>()
+                .map_err(|_| AgentError::Rejected("Passkey inválida".to_string()));
+            let _ = responder.send(res);
+        }
+        AgentEvent::DisplayPinCode { device, pincode } => {
+            println!("Digite o PIN '{pincode}' no dispositivo {}", device.as_str());
+        }
+        AgentEvent::DisplayPasskey {
+            device,
+            passkey,
+            entered,
+        } => {
+            println!(
+                "Passkey {passkey:06} para {} (digitados: {entered})",
+                device.as_str()
+            );
+        }
+        AgentEvent::RequestAuthorization { device, responder } => {
+            let answer =
+                prompt_line(&format!("Autorizar pareamento com {}? [s/N]: ", device.as_str())).await;
+            let ok = matches!(answer.to_lowercase().as_str(), "s" | "sim" | "y" | "yes");
+            let _ = responder.send(if ok {
+                Ok(())
+            } else {
+                Err(AgentError::Rejected("Não autorizado".to_string()))
+            });
+        }
+        AgentEvent::AuthorizeService {
+            device,
+            uuid,
+            responder,
+        } => {
+            let answer = prompt_line(&format!(
+                "Autorizar serviço {uuid} em {}? [s/N]: ",
+                device.as_str()
+            ))
+            .await;
+            let ok = matches!(answer.to_lowercase().as_str(), "s" | "sim" | "y" | "yes");
+            let _ = responder.send(if ok {
+                Ok(())
+            } else {
+                Err(AgentError::Rejected("Serviço não autorizado".to_string()))
+            });
+        }
+        AgentEvent::Cancel => println!("Pareamento cancelado pelo BlueZ."),
+        AgentEvent::Release => {}
+    }
+}
+
+async fn prompt_line(prompt: &str) -> String {
+    let prompt = prompt.to_string();
+    tokio::task::spawn_blocking(move || {
+        print!("{prompt}");
+        let _ = io::stdout().flush();
+        let mut buf = String::new();
+        let _ = io::stdin().read_line(&mut buf);
+        buf.trim().to_string()
+    })
+    .await
+    .unwrap_or_default()
 }
 
 async fn print_snapshot(manager: &BluetoothManager) -> zbus::Result<()> {
