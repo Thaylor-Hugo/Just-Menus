@@ -56,6 +56,12 @@ pub enum ThemePreset {
     Gruvbox,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ColorTarget {
+    Primary,
+    Secondary,
+}
+
 #[derive(Debug)]
 pub enum PairingPrompt {
     ConfirmPasskey { device_label: String, passkey: u32 },
@@ -94,6 +100,7 @@ enum BackendCmd {
     Shutdown(std_mpsc::SyncSender<()>),
 }
 
+#[allow(deprecated)]
 pub struct BluetoothApp {
     config: AppConfig,
     cmd_tx: mpsc::UnboundedSender<BackendCmd>,
@@ -111,7 +118,8 @@ pub struct BluetoothApp {
     adapter_alias_buffer: gtk::EntryBuffer,
     primary_color_buffer: gtk::EntryBuffer,
     secondary_color_buffer: gtk::EntryBuffer,
-    settings_guard: bool,
+    active_color_target: Option<ColorTarget>,
+    color_chooser: gtk::ColorChooserWidget,
     close_on_focus_loss_flag: Rc<Cell<bool>>,
 }
 
@@ -133,8 +141,8 @@ pub enum AppMsg {
     PairingSubmitText,
     PairingCancelText,
     SaveAdapterAlias,
-    SelectAdapterIdx(u32),
-    SetVisibilityModeIdx(u32),
+    SelectAdapter(String),
+    SetVisibilityMode(DiscoverableMode),
     SetTempTimeout(u32),
     SetAutoTrust(bool),
     SetShowUnnamed(bool),
@@ -143,10 +151,12 @@ pub enum AppMsg {
     ApplyThemePreset(ThemePreset),
     ApplyPrimaryColor,
     ApplySecondaryColor,
+    ToggleColorPicker(ColorTarget),
+    ColorPickerChanged,
     SetBorderRadius(i32),
     SetSpacing(i32),
     SetRowPadding(i32),
-    SetAnchorIdx(u32),
+    SetAnchor(String),
     SetMarginTop(i32),
     SetMarginRight(i32),
     SetMarginBottom(i32),
@@ -160,6 +170,7 @@ pub enum AppMsg {
     CloseRequested,
 }
 
+#[allow(deprecated)]
 #[relm4::component(pub)]
 impl SimpleComponent for BluetoothApp {
     type Init = AppConfig;
@@ -282,6 +293,19 @@ impl SimpleComponent for BluetoothApp {
                                     sender.input(AppMsg::PowerSwitchChanged(state));
                                     gtk::glib::Propagation::Proceed
                                 },
+                            },
+
+                            gtk::Button {
+                                add_css_class: "bt-icon-btn",
+                                #[watch]
+                                set_label: match model.config.language {
+                                    Language::Pt => "PT",
+                                    Language::En => "EN",
+                                },
+                                #[watch]
+                                set_tooltip_text: Some(i18n::t(model.config.language).language_tooltip),
+                                set_valign: gtk::Align::Center,
+                                connect_clicked => AppMsg::ToggleLanguage,
                             },
 
                             #[name = "menu_button"]
@@ -566,7 +590,7 @@ impl SimpleComponent for BluetoothApp {
                                     // Adaptador (quando > 1)
                                     gtk::Box {
                                         set_orientation: gtk::Orientation::Horizontal,
-                                        set_spacing: 8,
+                                        set_spacing: 6,
                                         #[watch]
                                         set_visible: model.snapshot.adapters.len() > 1,
 
@@ -578,11 +602,16 @@ impl SimpleComponent for BluetoothApp {
                                             add_css_class: "bt-subtitle",
                                         },
 
-                                        #[name = "adapter_dropdown"]
-                                        gtk::DropDown {
-                                            connect_selected_notify[sender] => move |dd| {
-                                                sender.input(AppMsg::SelectAdapterIdx(dd.selected()));
-                                            },
+                                        gtk::Button {
+                                            #[watch]
+                                            set_label: model
+                                                .snapshot
+                                                .adapters
+                                                .first()
+                                                .map(|a| a.alias.as_str())
+                                                .unwrap_or("hci0"),
+                                            add_css_class: "bt-action-btn",
+                                            connect_clicked => AppMsg::SelectAdapter("hci0".to_string()),
                                         },
                                     },
 
@@ -612,25 +641,46 @@ impl SimpleComponent for BluetoothApp {
                                         },
                                     },
 
-                                    // Modo de visibilidade
+                                    // Modo de visibilidade (ToggleButtons inline, sem DropDown popup)
+                                    gtk::Label {
+                                        #[watch]
+                                        set_label: i18n::t(model.config.language).visibility_mode_label,
+                                        set_halign: gtk::Align::Start,
+                                        add_css_class: "bt-subtitle",
+                                    },
+
                                     gtk::Box {
                                         set_orientation: gtk::Orientation::Horizontal,
-                                        set_spacing: 8,
+                                        set_spacing: 4,
+                                        set_homogeneous: true,
 
-                                        gtk::Label {
+                                        gtk::ToggleButton {
                                             #[watch]
-                                            set_label: i18n::t(model.config.language).visibility_mode_label,
-                                            set_hexpand: true,
-                                            set_halign: gtk::Align::Start,
-                                            add_css_class: "bt-subtitle",
+                                            set_label: i18n::t(model.config.language).vis_while_open,
+                                            #[watch]
+                                            set_active: model.config.discoverable_mode == DiscoverableMode::WhileOpen,
+                                            connect_clicked => AppMsg::SetVisibilityMode(DiscoverableMode::WhileOpen),
                                         },
-
-                                        #[name = "visibility_dropdown"]
-                                        gtk::DropDown {
-                                            set_selected: visibility_to_idx(model.config.discoverable_mode),
-                                            connect_selected_notify[sender] => move |dd| {
-                                                sender.input(AppMsg::SetVisibilityModeIdx(dd.selected()));
-                                            },
+                                        gtk::ToggleButton {
+                                            #[watch]
+                                            set_label: i18n::t(model.config.language).vis_always,
+                                            #[watch]
+                                            set_active: model.config.discoverable_mode == DiscoverableMode::Always,
+                                            connect_clicked => AppMsg::SetVisibilityMode(DiscoverableMode::Always),
+                                        },
+                                        gtk::ToggleButton {
+                                            #[watch]
+                                            set_label: i18n::t(model.config.language).vis_hidden,
+                                            #[watch]
+                                            set_active: model.config.discoverable_mode == DiscoverableMode::Hidden,
+                                            connect_clicked => AppMsg::SetVisibilityMode(DiscoverableMode::Hidden),
+                                        },
+                                        gtk::ToggleButton {
+                                            #[watch]
+                                            set_label: i18n::t(model.config.language).vis_temporary,
+                                            #[watch]
+                                            set_active: model.config.discoverable_mode == DiscoverableMode::Temporary,
+                                            connect_clicked => AppMsg::SetVisibilityMode(DiscoverableMode::Temporary),
                                         },
                                     },
 
@@ -653,6 +703,9 @@ impl SimpleComponent for BluetoothApp {
                                             set_range: (15.0, 600.0),
                                             set_increments: (15.0, 60.0),
                                             set_value: model.config.discoverable_timeout_secs as f64,
+                                            connect_realize => |spin| {
+                                                disable_scroll_until_focused(spin);
+                                            },
                                             connect_value_changed[sender] => move |sb| {
                                                 sender.input(AppMsg::SetTempTimeout(sb.value() as u32));
                                             },
@@ -775,7 +828,7 @@ impl SimpleComponent for BluetoothApp {
 
                                     gtk::Box {
                                         set_orientation: gtk::Orientation::Horizontal,
-                                        set_spacing: 6,
+                                        set_spacing: 8,
 
                                         gtk::Label {
                                             #[watch]
@@ -784,22 +837,22 @@ impl SimpleComponent for BluetoothApp {
                                             set_halign: gtk::Align::Start,
                                             add_css_class: "bt-subtitle",
                                         },
+                                        gtk::ToggleButton {
+                                            set_icon_name: "color-select-symbolic",
+                                            #[watch]
+                                            set_active: model.active_color_target == Some(ColorTarget::Primary),
+                                            connect_clicked => AppMsg::ToggleColorPicker(ColorTarget::Primary),
+                                        },
                                         gtk::Entry {
                                             set_width_chars: 9,
                                             set_buffer: &model.primary_color_buffer,
-                                            connect_activate => AppMsg::ApplyPrimaryColor,
-                                        },
-                                        gtk::Button {
-                                            #[watch]
-                                            set_label: i18n::t(model.config.language).save,
-                                            add_css_class: "bt-action-btn",
-                                            connect_clicked => AppMsg::ApplyPrimaryColor,
+                                            connect_changed => AppMsg::ApplyPrimaryColor,
                                         },
                                     },
 
                                     gtk::Box {
                                         set_orientation: gtk::Orientation::Horizontal,
-                                        set_spacing: 6,
+                                        set_spacing: 8,
 
                                         gtk::Label {
                                             #[watch]
@@ -808,167 +861,249 @@ impl SimpleComponent for BluetoothApp {
                                             set_halign: gtk::Align::Start,
                                             add_css_class: "bt-subtitle",
                                         },
+                                        gtk::ToggleButton {
+                                            set_icon_name: "color-select-symbolic",
+                                            #[watch]
+                                            set_active: model.active_color_target == Some(ColorTarget::Secondary),
+                                            connect_clicked => AppMsg::ToggleColorPicker(ColorTarget::Secondary),
+                                        },
                                         gtk::Entry {
                                             set_width_chars: 9,
                                             set_buffer: &model.secondary_color_buffer,
-                                            connect_activate => AppMsg::ApplySecondaryColor,
-                                        },
-                                        gtk::Button {
-                                            #[watch]
-                                            set_label: i18n::t(model.config.language).save,
-                                            add_css_class: "bt-action-btn",
-                                            connect_clicked => AppMsg::ApplySecondaryColor,
+                                            connect_changed => AppMsg::ApplySecondaryColor,
                                         },
                                     },
 
+                                    // Color picker inline (não abre janela separada no Hyprland)
+                                    gtk::Revealer {
+                                        #[watch]
+                                        set_reveal_child: model.active_color_target.is_some(),
+
+                                        gtk::Box {
+                                            set_orientation: gtk::Orientation::Vertical,
+                                            set_spacing: 4,
+                                            add_css_class: "bt-details-box",
+
+                                            #[local_ref]
+                                            color_chooser -> gtk::ColorChooserWidget {
+                                                set_use_alpha: false,
+                                            },
+                                        },
+                                    },
+
+                                    // Geometria em 2 colunas
                                     gtk::Box {
                                         set_orientation: gtk::Orientation::Horizontal,
-                                        set_spacing: 8,
+                                        set_spacing: 10,
+                                        set_homogeneous: true,
 
-                                        gtk::Label {
-                                            #[watch]
-                                            set_label: i18n::t(model.config.language).border_radius_label,
-                                            set_hexpand: true,
-                                            set_halign: gtk::Align::Start,
-                                            add_css_class: "bt-subtitle",
+                                        gtk::Box {
+                                            set_orientation: gtk::Orientation::Vertical,
+                                            set_spacing: 4,
+
+                                            gtk::Label {
+                                                #[watch]
+                                                set_label: i18n::t(model.config.language).border_radius_label,
+                                                set_halign: gtk::Align::Start,
+                                                add_css_class: "bt-subtitle",
+                                            },
+                                            gtk::SpinButton::with_range(0.0, 24.0, 2.0) {
+                                                set_value: model.config.border_radius as f64,
+                                                connect_realize => |spin| {
+                                                    disable_scroll_until_focused(spin);
+                                                },
+                                                connect_value_changed[sender] => move |sb| {
+                                                    sender.input(AppMsg::SetBorderRadius(sb.value_as_int()));
+                                                },
+                                            },
                                         },
-                                        gtk::SpinButton {
-                                            set_range: (0.0, 28.0),
-                                            set_increments: (1.0, 4.0),
-                                            set_value: model.config.border_radius as f64,
-                                            connect_value_changed[sender] => move |sb| {
-                                                sender.input(AppMsg::SetBorderRadius(sb.value() as i32));
+
+                                        gtk::Box {
+                                            set_orientation: gtk::Orientation::Vertical,
+                                            set_spacing: 4,
+
+                                            gtk::Label {
+                                                #[watch]
+                                                set_label: i18n::t(model.config.language).spacing_label,
+                                                set_halign: gtk::Align::Start,
+                                                add_css_class: "bt-subtitle",
+                                            },
+                                            gtk::SpinButton::with_range(2.0, 24.0, 2.0) {
+                                                set_value: model.config.spacing as f64,
+                                                connect_realize => |spin| {
+                                                    disable_scroll_until_focused(spin);
+                                                },
+                                                connect_value_changed[sender] => move |sb| {
+                                                    sender.input(AppMsg::SetSpacing(sb.value_as_int()));
+                                                },
                                             },
                                         },
                                     },
 
                                     gtk::Box {
-                                        set_orientation: gtk::Orientation::Horizontal,
-                                        set_spacing: 8,
-
-                                        gtk::Label {
-                                            #[watch]
-                                            set_label: i18n::t(model.config.language).spacing_label,
-                                            set_hexpand: true,
-                                            set_halign: gtk::Align::Start,
-                                            add_css_class: "bt-subtitle",
-                                        },
-                                        gtk::SpinButton {
-                                            set_range: (2.0, 24.0),
-                                            set_increments: (1.0, 4.0),
-                                            set_value: model.config.spacing as f64,
-                                            connect_value_changed[sender] => move |sb| {
-                                                sender.input(AppMsg::SetSpacing(sb.value() as i32));
-                                            },
-                                        },
-                                    },
-
-                                    gtk::Box {
-                                        set_orientation: gtk::Orientation::Horizontal,
-                                        set_spacing: 8,
+                                        set_orientation: gtk::Orientation::Vertical,
+                                        set_spacing: 4,
 
                                         gtk::Label {
                                             #[watch]
                                             set_label: i18n::t(model.config.language).row_padding_label,
-                                            set_hexpand: true,
                                             set_halign: gtk::Align::Start,
                                             add_css_class: "bt-subtitle",
                                         },
-                                        gtk::SpinButton {
-                                            set_range: (0.0, 20.0),
-                                            set_increments: (1.0, 4.0),
+                                        gtk::SpinButton::with_range(2.0, 20.0, 2.0) {
                                             set_value: model.config.row_padding as f64,
+                                            connect_realize => |spin| {
+                                                disable_scroll_until_focused(spin);
+                                            },
                                             connect_value_changed[sender] => move |sb| {
-                                                sender.input(AppMsg::SetRowPadding(sb.value() as i32));
+                                                sender.input(AppMsg::SetRowPadding(sb.value_as_int()));
+                                            },
+                                        },
+                                    },
+
+                                    // Posição (ToggleButtons como no Wi-Fi Menu)
+                                    gtk::Label {
+                                        #[watch]
+                                        set_label: i18n::t(model.config.language).position_label,
+                                        set_halign: gtk::Align::Start,
+                                        add_css_class: "bt-subtitle",
+                                    },
+
+                                    gtk::Box {
+                                        set_orientation: gtk::Orientation::Horizontal,
+                                        set_spacing: 6,
+                                        set_homogeneous: true,
+
+                                        gtk::ToggleButton {
+                                            set_label: "↖",
+                                            set_tooltip_text: Some("top-left"),
+                                            #[watch]
+                                            set_active: model.config.anchor == "top-left",
+                                            connect_clicked => AppMsg::SetAnchor("top-left".to_string()),
+                                        },
+                                        gtk::ToggleButton {
+                                            set_label: "↗",
+                                            set_tooltip_text: Some("top-right"),
+                                            #[watch]
+                                            set_active: model.config.anchor == "top-right",
+                                            connect_clicked => AppMsg::SetAnchor("top-right".to_string()),
+                                        },
+                                        gtk::ToggleButton {
+                                            set_label: "•",
+                                            set_tooltip_text: Some("center"),
+                                            #[watch]
+                                            set_active: model.config.anchor == "center",
+                                            connect_clicked => AppMsg::SetAnchor("center".to_string()),
+                                        },
+                                        gtk::ToggleButton {
+                                            set_label: "↙",
+                                            set_tooltip_text: Some("bottom-left"),
+                                            #[watch]
+                                            set_active: model.config.anchor == "bottom-left",
+                                            connect_clicked => AppMsg::SetAnchor("bottom-left".to_string()),
+                                        },
+                                        gtk::ToggleButton {
+                                            set_label: "↘",
+                                            set_tooltip_text: Some("bottom-right"),
+                                            #[watch]
+                                            set_active: model.config.anchor == "bottom-right",
+                                            connect_clicked => AppMsg::SetAnchor("bottom-right".to_string()),
+                                        },
+                                    },
+
+                                    // Margens em 2 colunas
+                                    gtk::Box {
+                                        set_orientation: gtk::Orientation::Horizontal,
+                                        set_spacing: 10,
+                                        set_homogeneous: true,
+
+                                        gtk::Box {
+                                            set_orientation: gtk::Orientation::Vertical,
+                                            set_spacing: 4,
+
+                                            gtk::Label {
+                                                #[watch]
+                                                set_label: i18n::t(model.config.language).margin_top_label,
+                                                set_halign: gtk::Align::Start,
+                                                add_css_class: "bt-subtitle",
+                                            },
+                                            gtk::SpinButton::with_range(0.0, 120.0, 2.0) {
+                                                set_value: model.config.margin_top as f64,
+                                                connect_realize => |spin| {
+                                                    disable_scroll_until_focused(spin);
+                                                },
+                                                connect_value_changed[sender] => move |sb| {
+                                                    sender.input(AppMsg::SetMarginTop(sb.value_as_int()));
+                                                },
+                                            },
+                                        },
+
+                                        gtk::Box {
+                                            set_orientation: gtk::Orientation::Vertical,
+                                            set_spacing: 4,
+
+                                            gtk::Label {
+                                                #[watch]
+                                                set_label: i18n::t(model.config.language).margin_right_label,
+                                                set_halign: gtk::Align::Start,
+                                                add_css_class: "bt-subtitle",
+                                            },
+                                            gtk::SpinButton::with_range(0.0, 120.0, 2.0) {
+                                                set_value: model.config.margin_right as f64,
+                                                connect_realize => |spin| {
+                                                    disable_scroll_until_focused(spin);
+                                                },
+                                                connect_value_changed[sender] => move |sb| {
+                                                    sender.input(AppMsg::SetMarginRight(sb.value_as_int()));
+                                                },
                                             },
                                         },
                                     },
 
                                     gtk::Box {
                                         set_orientation: gtk::Orientation::Horizontal,
-                                        set_spacing: 8,
+                                        set_spacing: 10,
+                                        set_homogeneous: true,
 
-                                        gtk::Label {
-                                            #[watch]
-                                            set_label: i18n::t(model.config.language).position_label,
-                                            set_hexpand: true,
-                                            set_halign: gtk::Align::Start,
-                                            add_css_class: "bt-subtitle",
-                                        },
+                                        gtk::Box {
+                                            set_orientation: gtk::Orientation::Vertical,
+                                            set_spacing: 4,
 
-                                        gtk::DropDown::from_strings(&[
-                                            "top-right",
-                                            "top-left",
-                                            "bottom-right",
-                                            "bottom-left",
-                                            "center",
-                                        ]) {
-                                            set_selected: anchor_to_idx(&model.config.anchor),
-                                            connect_selected_notify[sender] => move |dd| {
-                                                sender.input(AppMsg::SetAnchorIdx(dd.selected()));
+                                            gtk::Label {
+                                                #[watch]
+                                                set_label: i18n::t(model.config.language).margin_bottom_label,
+                                                set_halign: gtk::Align::Start,
+                                                add_css_class: "bt-subtitle",
+                                            },
+                                            gtk::SpinButton::with_range(0.0, 120.0, 2.0) {
+                                                set_value: model.config.margin_bottom as f64,
+                                                connect_realize => |spin| {
+                                                    disable_scroll_until_focused(spin);
+                                                },
+                                                connect_value_changed[sender] => move |sb| {
+                                                    sender.input(AppMsg::SetMarginBottom(sb.value_as_int()));
+                                                },
                                             },
                                         },
-                                    },
 
-                                    // Margens 2x2
-                                    gtk::Grid {
-                                        set_column_spacing: 8,
-                                        set_row_spacing: 6,
+                                        gtk::Box {
+                                            set_orientation: gtk::Orientation::Vertical,
+                                            set_spacing: 4,
 
-                                        attach[0, 0, 1, 1] = &gtk::Label {
-                                            #[watch]
-                                            set_label: i18n::t(model.config.language).margin_top_label,
-                                            set_halign: gtk::Align::Start,
-                                            add_css_class: "bt-subtitle",
-                                        },
-                                        attach[1, 0, 1, 1] = &gtk::SpinButton {
-                                            set_range: (0.0, 120.0),
-                                            set_increments: (2.0, 10.0),
-                                            set_value: model.config.margin_top as f64,
-                                            connect_value_changed[sender] => move |sb| {
-                                                sender.input(AppMsg::SetMarginTop(sb.value() as i32));
+                                            gtk::Label {
+                                                #[watch]
+                                                set_label: i18n::t(model.config.language).margin_left_label,
+                                                set_halign: gtk::Align::Start,
+                                                add_css_class: "bt-subtitle",
                                             },
-                                        },
-                                        attach[0, 1, 1, 1] = &gtk::Label {
-                                            #[watch]
-                                            set_label: i18n::t(model.config.language).margin_right_label,
-                                            set_halign: gtk::Align::Start,
-                                            add_css_class: "bt-subtitle",
-                                        },
-                                        attach[1, 1, 1, 1] = &gtk::SpinButton {
-                                            set_range: (0.0, 120.0),
-                                            set_increments: (2.0, 10.0),
-                                            set_value: model.config.margin_right as f64,
-                                            connect_value_changed[sender] => move |sb| {
-                                                sender.input(AppMsg::SetMarginRight(sb.value() as i32));
-                                            },
-                                        },
-                                        attach[0, 2, 1, 1] = &gtk::Label {
-                                            #[watch]
-                                            set_label: i18n::t(model.config.language).margin_bottom_label,
-                                            set_halign: gtk::Align::Start,
-                                            add_css_class: "bt-subtitle",
-                                        },
-                                        attach[1, 2, 1, 1] = &gtk::SpinButton {
-                                            set_range: (0.0, 120.0),
-                                            set_increments: (2.0, 10.0),
-                                            set_value: model.config.margin_bottom as f64,
-                                            connect_value_changed[sender] => move |sb| {
-                                                sender.input(AppMsg::SetMarginBottom(sb.value() as i32));
-                                            },
-                                        },
-                                        attach[0, 3, 1, 1] = &gtk::Label {
-                                            #[watch]
-                                            set_label: i18n::t(model.config.language).margin_left_label,
-                                            set_halign: gtk::Align::Start,
-                                            add_css_class: "bt-subtitle",
-                                        },
-                                        attach[1, 3, 1, 1] = &gtk::SpinButton {
-                                            set_range: (0.0, 120.0),
-                                            set_increments: (2.0, 10.0),
-                                            set_value: model.config.margin_left as f64,
-                                            connect_value_changed[sender] => move |sb| {
-                                                sender.input(AppMsg::SetMarginLeft(sb.value() as i32));
+                                            gtk::SpinButton::with_range(0.0, 120.0, 2.0) {
+                                                set_value: model.config.margin_left as f64,
+                                                connect_realize => |spin| {
+                                                    disable_scroll_until_focused(spin);
+                                                },
+                                                connect_value_changed[sender] => move |sb| {
+                                                    sender.input(AppMsg::SetMarginLeft(sb.value_as_int()));
+                                                },
                                             },
                                         },
                                     },
@@ -1179,6 +1314,13 @@ impl SimpleComponent for BluetoothApp {
 
         let primary_color_buffer = gtk::EntryBuffer::new(Some(&config.primary_color));
         let secondary_color_buffer = gtk::EntryBuffer::new(Some(&config.secondary_color));
+        let color_chooser = gtk::ColorChooserWidget::new();
+        {
+            let sender_clone = sender.clone();
+            color_chooser.connect_rgba_notify(move |_| {
+                sender_clone.input(AppMsg::ColorPickerChanged);
+            });
+        }
 
         let close_on_focus_loss_flag = Rc::new(Cell::new(config.close_on_focus_loss));
 
@@ -1199,15 +1341,15 @@ impl SimpleComponent for BluetoothApp {
             adapter_alias_buffer: gtk::EntryBuffer::new(None::<&str>),
             primary_color_buffer,
             secondary_color_buffer,
-            settings_guard: false,
+            active_color_target: None,
+            color_chooser: color_chooser.clone(),
             close_on_focus_loss_flag: Rc::clone(&close_on_focus_loss_flag),
         };
 
         let devices_list = model.devices_factory.widget();
         let paired_list = model.paired_factory.widget();
+        let color_chooser = &model.color_chooser;
         let widgets = view_output!();
-
-        update_visibility_dropdown_labels(&widgets.visibility_dropdown, model.config.language);
 
         let was_active = Cell::new(false);
         let popover_ref = widgets.menu_popover.clone();
@@ -1387,23 +1529,12 @@ impl SimpleComponent for BluetoothApp {
                     let _ = self.cmd_tx.send(BackendCmd::SetAdapterAlias(alias));
                 }
             }
-            AppMsg::SelectAdapterIdx(idx) => {
-                if self.settings_guard {
-                    return;
-                }
-                if let Some(adapter) = self.snapshot.adapters.get(idx as usize) {
-                    self.config.preferred_adapter = adapter.path.as_str().to_string();
-                    self.config.save();
-                    let _ = self
-                        .cmd_tx
-                        .send(BackendCmd::SelectAdapter(adapter.path.as_str().to_string()));
-                }
+            AppMsg::SelectAdapter(path) => {
+                self.config.preferred_adapter = path.clone();
+                self.config.save();
+                let _ = self.cmd_tx.send(BackendCmd::SelectAdapter(path));
             }
-            AppMsg::SetVisibilityModeIdx(idx) => {
-                if self.settings_guard {
-                    return;
-                }
-                let mode = idx_to_visibility(idx);
+            AppMsg::SetVisibilityMode(mode) => {
                 if mode != self.config.discoverable_mode {
                     self.config.discoverable_mode = mode;
                     self.config.save();
@@ -1464,7 +1595,7 @@ impl SimpleComponent for BluetoothApp {
             }
             AppMsg::ApplyPrimaryColor => {
                 let color = self.primary_color_buffer.text().trim().to_string();
-                if !color.is_empty() {
+                if !color.is_empty() && color != self.config.primary_color {
                     self.config.primary_color = color;
                     self.config.save();
                     config::apply_css(&self.config);
@@ -1472,8 +1603,45 @@ impl SimpleComponent for BluetoothApp {
             }
             AppMsg::ApplySecondaryColor => {
                 let color = self.secondary_color_buffer.text().trim().to_string();
-                if !color.is_empty() {
+                if !color.is_empty() && color != self.config.secondary_color {
                     self.config.secondary_color = color;
+                    self.config.save();
+                    config::apply_css(&self.config);
+                }
+            }
+            AppMsg::ToggleColorPicker(target) => {
+                if self.active_color_target == Some(target) {
+                    self.active_color_target = None;
+                } else {
+                    self.active_color_target = Some(target);
+                    let current = match target {
+                        ColorTarget::Primary => &self.config.primary_color,
+                        ColorTarget::Secondary => &self.config.secondary_color,
+                    };
+                    if let Ok(rgba) = gdk::RGBA::parse(current) {
+                        self.color_chooser.set_rgba(&rgba);
+                    }
+                }
+            }
+            AppMsg::ColorPickerChanged => {
+                if let Some(target) = self.active_color_target {
+                    let rgba = self.color_chooser.rgba();
+                    let hex = format!(
+                        "#{:02x}{:02x}{:02x}",
+                        (rgba.red() * 255.0).round() as u8,
+                        (rgba.green() * 255.0).round() as u8,
+                        (rgba.blue() * 255.0).round() as u8,
+                    );
+                    match target {
+                        ColorTarget::Primary => {
+                            self.config.primary_color = hex.clone();
+                            self.primary_color_buffer.set_text(&hex);
+                        }
+                        ColorTarget::Secondary => {
+                            self.config.secondary_color = hex.clone();
+                            self.secondary_color_buffer.set_text(&hex);
+                        }
+                    }
                     self.config.save();
                     config::apply_css(&self.config);
                 }
@@ -1493,10 +1661,9 @@ impl SimpleComponent for BluetoothApp {
                 self.config.save();
                 config::apply_css(&self.config);
             }
-            AppMsg::SetAnchorIdx(idx) => {
-                let anchor = idx_to_anchor(idx);
+            AppMsg::SetAnchor(anchor) => {
                 if anchor != self.config.anchor {
-                    self.config.anchor = anchor.to_string();
+                    self.config.anchor = anchor;
                     self.config.save();
                 }
             }
@@ -1677,53 +1844,36 @@ fn open_file_in_system(path: &std::path::Path) {
     launcher.launch(None::<&gtk::Window>, None::<&gio::Cancellable>, |_| {});
 }
 
-fn update_visibility_dropdown_labels(dd: &gtk::DropDown, lang: Language) {
-    let s = i18n::t(lang);
-    let list = gtk::StringList::new(&[
-        s.vis_while_open,
-        s.vis_always,
-        s.vis_hidden,
-        s.vis_temporary,
-    ]);
-    dd.set_model(Some(&list));
-}
-
-fn visibility_to_idx(mode: DiscoverableMode) -> u32 {
-    match mode {
-        DiscoverableMode::WhileOpen => 0,
-        DiscoverableMode::Always => 1,
-        DiscoverableMode::Hidden => 2,
-        DiscoverableMode::Temporary => 3,
+fn disable_scroll_until_focused(spin: &gtk::SpinButton) {
+    let controllers = spin.observe_controllers();
+    let mut scroll_controllers = Vec::new();
+    for i in 0..controllers.n_items() {
+        if let Some(obj) = controllers.item(i)
+            && let Ok(scroll_ctrl) = obj.downcast::<gtk::EventControllerScroll>()
+        {
+            scroll_ctrl.set_propagation_phase(gtk::PropagationPhase::None);
+            scroll_controllers.push(scroll_ctrl);
+        }
     }
-}
 
-fn idx_to_visibility(idx: u32) -> DiscoverableMode {
-    match idx {
-        1 => DiscoverableMode::Always,
-        2 => DiscoverableMode::Hidden,
-        3 => DiscoverableMode::Temporary,
-        _ => DiscoverableMode::WhileOpen,
+    if scroll_controllers.is_empty() {
+        return;
     }
-}
 
-fn anchor_to_idx(anchor: &str) -> u32 {
-    match anchor {
-        "top-left" => 1,
-        "bottom-right" => 2,
-        "bottom-left" => 3,
-        "center" => 4,
-        _ => 0,
-    }
-}
-
-fn idx_to_anchor(idx: u32) -> &'static str {
-    match idx {
-        1 => "top-left",
-        2 => "bottom-right",
-        3 => "bottom-left",
-        4 => "center",
-        _ => "top-right",
-    }
+    let focus_ctrl = gtk::EventControllerFocus::new();
+    let enter_ctrls = scroll_controllers.clone();
+    focus_ctrl.connect_enter(move |_| {
+        for c in &enter_ctrls {
+            c.set_propagation_phase(gtk::PropagationPhase::Bubble);
+        }
+    });
+    let leave_ctrls = scroll_controllers;
+    focus_ctrl.connect_leave(move |_| {
+        for c in &leave_ctrls {
+            c.set_propagation_phase(gtk::PropagationPhase::None);
+        }
+    });
+    spin.add_controller(focus_ctrl);
 }
 
 fn spawn_backend_worker(
