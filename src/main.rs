@@ -1,9 +1,13 @@
+mod config;
 mod dbus;
+mod i18n;
+mod ui;
 
 use std::io::{self, Write};
 use std::time::Duration;
 
-use clap::{Parser, Subcommand};
+use clap::{Args, Parser, Subcommand};
+use config::AppConfig;
 use dbus::agent::{AgentError, AgentEvent, register_agent, unregister_agent};
 use dbus::bluetooth::{BluetoothDevice, BluetoothManager};
 use futures::StreamExt;
@@ -25,8 +29,25 @@ struct Cli {
     command: Option<Command>,
 }
 
+#[derive(Args, Default)]
+struct GuiArgs {
+    /// Posição na tela: top-right, top-left, bottom-right, bottom-left, center
+    #[arg(long)]
+    anchor: Option<String>,
+    #[arg(long)]
+    margin_top: Option<i32>,
+    #[arg(long)]
+    margin_right: Option<i32>,
+    #[arg(long)]
+    margin_bottom: Option<i32>,
+    #[arg(long)]
+    margin_left: Option<i32>,
+}
+
 #[derive(Subcommand)]
 enum Command {
+    /// Abre a interface gráfica (padrão quando nenhum subcomando é passado)
+    Gui(GuiArgs),
     /// Lista adaptadores e dispositivos Bluetooth conhecidos/descobertos
     List,
     /// Liga ou desliga o rádio Bluetooth
@@ -85,8 +106,7 @@ enum Command {
     Watch,
 }
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt()
         .with_env_filter(
             EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("warn")),
@@ -94,12 +114,59 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .init();
 
     let cli = Cli::parse();
-    let command = cli.command.unwrap_or(Command::List);
+    let adapter = cli.adapter.clone();
 
+    match cli.command {
+        None => launch_gui(GuiArgs::default(), adapter),
+        Some(Command::Gui(args)) => launch_gui(args, adapter),
+        Some(cmd) => {
+            let runtime = tokio::runtime::Runtime::new()?;
+            runtime.block_on(run_cli(cmd, adapter.as_deref()))?;
+        }
+    }
+
+    Ok(())
+}
+
+fn launch_gui(args: GuiArgs, adapter: Option<String>) {
+    if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        unsafe {
+            std::env::set_var("GDK_BACKEND", "wayland");
+        }
+    }
+
+    let mut config = AppConfig::load();
+    if let Some(a) = adapter {
+        config.preferred_adapter = a;
+    }
+    if let Some(anchor) = args.anchor {
+        config.anchor = anchor;
+    }
+    if let Some(top) = args.margin_top {
+        config.margin_top = top;
+    }
+    if let Some(right) = args.margin_right {
+        config.margin_right = right;
+    }
+    if let Some(bottom) = args.margin_bottom {
+        config.margin_bottom = bottom;
+    }
+    if let Some(left) = args.margin_left {
+        config.margin_left = left;
+    }
+
+    ui::run_gui(config);
+}
+
+async fn run_cli(
+    command: Command,
+    preferred_adapter: Option<&str>,
+) -> Result<(), Box<dyn std::error::Error>> {
     let connection = dbus::connect_system().await?;
-    let manager = BluetoothManager::new(connection, cli.adapter.as_deref()).await?;
+    let manager = BluetoothManager::new(connection, preferred_adapter).await?;
 
     match command {
+        Command::Gui(_) => unreachable!(),
         Command::List => print_snapshot(&manager).await?,
         Command::Power { state } => {
             let powered = parse_on_off(&state)?;
