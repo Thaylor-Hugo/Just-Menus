@@ -650,37 +650,49 @@ impl SimpleComponent for BluetoothApp {
                                     },
 
                                     gtk::Box {
-                                        set_orientation: gtk::Orientation::Horizontal,
+                                        set_orientation: gtk::Orientation::Vertical,
                                         set_spacing: 4,
-                                        set_homogeneous: true,
 
-                                        gtk::ToggleButton {
-                                            #[watch]
-                                            set_label: i18n::t(model.config.language).vis_while_open,
-                                            #[watch]
-                                            set_active: model.config.discoverable_mode == DiscoverableMode::WhileOpen,
-                                            connect_clicked => AppMsg::SetVisibilityMode(DiscoverableMode::WhileOpen),
+                                        gtk::Box {
+                                            set_orientation: gtk::Orientation::Horizontal,
+                                            set_spacing: 6,
+                                            set_homogeneous: true,
+
+                                            gtk::ToggleButton {
+                                                #[watch]
+                                                set_label: i18n::t(model.config.language).vis_while_open,
+                                                #[watch]
+                                                set_active: model.config.discoverable_mode == DiscoverableMode::WhileOpen,
+                                                connect_clicked => AppMsg::SetVisibilityMode(DiscoverableMode::WhileOpen),
+                                            },
+                                            gtk::ToggleButton {
+                                                #[watch]
+                                                set_label: i18n::t(model.config.language).vis_always,
+                                                #[watch]
+                                                set_active: model.config.discoverable_mode == DiscoverableMode::Always,
+                                                connect_clicked => AppMsg::SetVisibilityMode(DiscoverableMode::Always),
+                                            },
                                         },
-                                        gtk::ToggleButton {
-                                            #[watch]
-                                            set_label: i18n::t(model.config.language).vis_always,
-                                            #[watch]
-                                            set_active: model.config.discoverable_mode == DiscoverableMode::Always,
-                                            connect_clicked => AppMsg::SetVisibilityMode(DiscoverableMode::Always),
-                                        },
-                                        gtk::ToggleButton {
-                                            #[watch]
-                                            set_label: i18n::t(model.config.language).vis_hidden,
-                                            #[watch]
-                                            set_active: model.config.discoverable_mode == DiscoverableMode::Hidden,
-                                            connect_clicked => AppMsg::SetVisibilityMode(DiscoverableMode::Hidden),
-                                        },
-                                        gtk::ToggleButton {
-                                            #[watch]
-                                            set_label: i18n::t(model.config.language).vis_temporary,
-                                            #[watch]
-                                            set_active: model.config.discoverable_mode == DiscoverableMode::Temporary,
-                                            connect_clicked => AppMsg::SetVisibilityMode(DiscoverableMode::Temporary),
+
+                                        gtk::Box {
+                                            set_orientation: gtk::Orientation::Horizontal,
+                                            set_spacing: 6,
+                                            set_homogeneous: true,
+
+                                            gtk::ToggleButton {
+                                                #[watch]
+                                                set_label: i18n::t(model.config.language).vis_hidden,
+                                                #[watch]
+                                                set_active: model.config.discoverable_mode == DiscoverableMode::Hidden,
+                                                connect_clicked => AppMsg::SetVisibilityMode(DiscoverableMode::Hidden),
+                                            },
+                                            gtk::ToggleButton {
+                                                #[watch]
+                                                set_label: i18n::t(model.config.language).vis_temporary,
+                                                #[watch]
+                                                set_active: model.config.discoverable_mode == DiscoverableMode::Temporary,
+                                                connect_clicked => AppMsg::SetVisibilityMode(DiscoverableMode::Temporary),
+                                            },
                                         },
                                     },
 
