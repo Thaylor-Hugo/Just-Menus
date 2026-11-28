@@ -61,12 +61,12 @@ impl Default for AppConfig {
             show_unnamed_devices: false,
             auto_scan_on_open: true,
             window_width: 400,
-            window_height: 520,
+            window_height: 500,
             close_on_connect: false,
             close_on_focus_loss: true,
             anchor: "top-right".to_string(),
-            margin_top: 8,
-            margin_right: 8,
+            margin_top: 10,
+            margin_right: 10,
             margin_bottom: 8,
             margin_left: 8,
             primary_color: "#89b4fa".to_string(),
@@ -295,13 +295,13 @@ mod tests {
 
         assert_eq!(parsed.language, Language::En);
         assert_eq!(parsed.window_width, 450);
-        assert_eq!(parsed.window_height, 520);
+        assert_eq!(parsed.window_height, 500);
         assert!(parsed.close_on_connect);
         assert!(parsed.close_on_focus_loss);
         assert_eq!(parsed.discoverable_mode, DiscoverableMode::Temporary);
         assert_eq!(parsed.discoverable_timeout_secs, 120);
         assert!(parsed.auto_trust_on_pair);
         assert_eq!(parsed.anchor, "bottom-right");
-        assert_eq!(parsed.margin_top, 8);
+        assert_eq!(parsed.margin_top, 10);
     }
 }
