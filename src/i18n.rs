@@ -8,7 +8,6 @@ pub enum Language {
     En,
 }
 
-#[allow(dead_code)]
 pub struct Strings {
     pub app_title: &'static str,
     pub scan_tooltip: &'static str,
@@ -18,7 +17,6 @@ pub struct Strings {
     pub menu_paired_devices: &'static str,
     pub menu_settings: &'static str,
     pub menu_about: &'static str,
-    pub connecting_bluez: &'static str,
     pub no_adapter: &'static str,
     pub bluetooth_off: &'static str,
     pub scanning: &'static str,
@@ -95,8 +93,6 @@ pub struct Strings {
     pub about_title: &'static str,
     pub about_description: &'static str,
     pub about_github: &'static str,
-    pub yes: &'static str,
-    pub no: &'static str,
 }
 
 const PT: Strings = Strings {
@@ -108,7 +104,6 @@ const PT: Strings = Strings {
     menu_paired_devices: "Dispositivos pareados",
     menu_settings: "Personalização",
     menu_about: "Sobre",
-    connecting_bluez: "Conectando ao BlueZ...",
     no_adapter: "Nenhum adaptador Bluetooth encontrado",
     bluetooth_off: "Bluetooth desligado",
     scanning: "Procurando dispositivos...",
@@ -185,8 +180,6 @@ const PT: Strings = Strings {
     about_title: "Sobre",
     about_description: "Menu Bluetooth leve e customizável para Hyprland/Wayland.",
     about_github: "Repositório no GitHub",
-    yes: "Sim",
-    no: "Não",
 };
 
 const EN: Strings = Strings {
@@ -198,7 +191,6 @@ const EN: Strings = Strings {
     menu_paired_devices: "Paired devices",
     menu_settings: "Appearance & Settings",
     menu_about: "About",
-    connecting_bluez: "Connecting to BlueZ...",
     no_adapter: "No Bluetooth adapter found",
     bluetooth_off: "Bluetooth is off",
     scanning: "Scanning for devices...",
@@ -275,8 +267,6 @@ const EN: Strings = Strings {
     about_title: "About",
     about_description: "Lightweight, customizable Bluetooth menu for Hyprland/Wayland.",
     about_github: "GitHub Repository",
-    yes: "Yes",
-    no: "No",
 };
 
 pub fn t(lang: Language) -> &'static Strings {

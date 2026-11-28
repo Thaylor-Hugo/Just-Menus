@@ -417,6 +417,16 @@ impl SimpleComponent for BluetoothApp {
                         },
 
                         // Lista de dispositivos
+                        gtk::Label {
+                            #[watch]
+                            set_visible: model.devices_factory.is_empty(),
+                            #[watch]
+                            set_label: i18n::t(model.config.language).no_devices_found,
+                            set_halign: gtk::Align::Center,
+                            set_margin_top: 24,
+                            add_css_class: "bt-status",
+                        },
+
                         gtk::ScrolledWindow {
                             set_vexpand: true,
                             set_hscrollbar_policy: gtk::PolicyType::Never,
