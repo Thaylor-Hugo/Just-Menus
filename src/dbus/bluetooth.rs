@@ -4,7 +4,7 @@ use zbus::fdo::{ManagedObjects, ObjectManagerProxy};
 use zbus::names::OwnedInterfaceName;
 use zbus::zvariant::{Array, ObjectPath, OwnedObjectPath, OwnedValue};
 
-use crate::dbus::proxies::Adapter1Proxy;
+use crate::dbus::proxies::{Adapter1Proxy, Device1Proxy};
 
 type PropertyMap = HashMap<String, OwnedValue>;
 type InterfaceMap = HashMap<OwnedInterfaceName, PropertyMap>;
@@ -134,6 +134,81 @@ impl BluetoothManager {
     pub async fn stop_discovery(&self) -> zbus::Result<()> {
         let adapter = self.active_adapter_proxy().await?;
         adapter.stop_discovery().await
+    }
+
+    /// Altera a visibilidade (`Discoverable`) e opcionalmente o timeout (0 = infinito).
+    pub async fn set_discoverable(
+        &self,
+        discoverable: bool,
+        timeout_secs: Option<u32>,
+    ) -> zbus::Result<()> {
+        let adapter = self.active_adapter_proxy().await?;
+        if let Some(timeout) = timeout_secs {
+            adapter.set_discoverable_timeout(timeout).await?;
+        }
+        adapter.set_discoverable(discoverable).await
+    }
+
+    /// Altera o nome público (`Alias`) do adaptador ativo.
+    pub async fn set_adapter_alias(&self, alias: &str) -> zbus::Result<()> {
+        let adapter = self.active_adapter_proxy().await?;
+        adapter.set_alias(alias).await
+    }
+
+    /// Localiza um dispositivo por MAC, caminho D-Bus ou `Alias`.
+    pub async fn resolve_device_path(&self, query: &str) -> zbus::Result<OwnedObjectPath> {
+        let snap = self.snapshot().await?;
+        find_device_path(&snap.devices, query).ok_or_else(|| {
+            zbus::Error::Failure(format!("Dispositivo '{query}' não encontrado"))
+        })
+    }
+
+    /// Conecta a um dispositivo Bluetooth.
+    pub async fn connect_device(&self, path: ObjectPath<'_>) -> zbus::Result<()> {
+        self.device_proxy(path).await?.connect().await
+    }
+
+    /// Desconecta um dispositivo Bluetooth.
+    pub async fn disconnect_device(&self, path: ObjectPath<'_>) -> zbus::Result<()> {
+        self.device_proxy(path).await?.disconnect().await
+    }
+
+    /// Pareia com um dispositivo e opcionalmente marca como `Trusted`.
+    pub async fn pair_device(&self, path: ObjectPath<'_>, auto_trust: bool) -> zbus::Result<()> {
+        let device = self.device_proxy(path).await?;
+        device.pair().await?;
+        if auto_trust {
+            device.set_trusted(true).await?;
+        }
+        Ok(())
+    }
+
+    /// Remove (despareia/esquece) um dispositivo do adaptador ativo.
+    pub async fn remove_device(&self, path: ObjectPath<'_>) -> zbus::Result<()> {
+        let adapter = self.active_adapter_proxy().await?;
+        adapter.remove_device(&path).await
+    }
+
+    /// Renomeia (`Alias`) um dispositivo conhecido/pareado.
+    pub async fn set_device_alias(&self, path: ObjectPath<'_>, alias: &str) -> zbus::Result<()> {
+        self.device_proxy(path).await?.set_alias(alias).await
+    }
+
+    /// Define se o dispositivo é confiável (`Trusted`) para reconexão automática.
+    pub async fn set_trusted(&self, path: ObjectPath<'_>, trusted: bool) -> zbus::Result<()> {
+        self.device_proxy(path).await?.set_trusted(trusted).await
+    }
+
+    /// Bloqueia ou desbloqueia um dispositivo (`Blocked`).
+    pub async fn set_blocked(&self, path: ObjectPath<'_>, blocked: bool) -> zbus::Result<()> {
+        self.device_proxy(path).await?.set_blocked(blocked).await
+    }
+
+    async fn device_proxy(&self, path: ObjectPath<'_>) -> zbus::Result<Device1Proxy<'static>> {
+        Device1Proxy::builder(&self.connection)
+            .path(path.to_owned())?
+            .build()
+            .await
     }
 
     async fn active_adapter_proxy(&self) -> zbus::Result<Adapter1Proxy<'_>> {
@@ -282,6 +357,18 @@ fn build_snapshot(
         active_adapter,
         devices,
     }
+}
+
+/// Procura um dispositivo por caminho D-Bus, endereço MAC ou alias.
+pub fn find_device_path(devices: &[BluetoothDevice], query: &str) -> Option<OwnedObjectPath> {
+    devices
+        .iter()
+        .find(|d| {
+            d.path.as_str() == query
+                || d.address.eq_ignore_ascii_case(query)
+                || d.alias.eq_ignore_ascii_case(query)
+        })
+        .map(|d| d.path.clone())
 }
 
 /// Ordena dispositivos: conectados no topo, depois pareados, depois por RSSI decrescente e nome.
