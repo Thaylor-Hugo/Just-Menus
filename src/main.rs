@@ -102,6 +102,8 @@ enum Command {
         /// "on" ou "off"
         state: String,
     },
+    /// Emite JSON contínuo de status para módulo custom/bluetooth da Waybar
+    Waybar,
     /// Escuta eventos D-Bus do BlueZ em tempo real
     Watch,
 }
@@ -236,6 +238,7 @@ async fn run_cli(
             manager.set_blocked(path.as_ref(), blocked).await?;
             println!("Blocked={blocked} aplicado a '{target}'.");
         }
+        Command::Waybar => run_waybar_stream(&manager).await?,
         Command::Watch => watch_events(&manager).await?,
     }
 
@@ -424,6 +427,97 @@ fn format_device_line(dev: &BluetoothDevice) -> String {
         "[{marker}] {:<24} {} ({state}{rssi}{battery})",
         dev.alias, dev.address
     )
+}
+
+async fn run_waybar_stream(manager: &BluetoothManager) -> Result<(), Box<dyn std::error::Error>> {
+    print_waybar_json(manager).await;
+
+    let om = manager.object_manager();
+    let mut added = om.receive_interfaces_added().await?;
+    let mut removed = om.receive_interfaces_removed().await?;
+
+    let rule = MatchRule::builder()
+        .msg_type(zbus::MessageType::Signal)
+        .sender("org.bluez")?
+        .interface("org.freedesktop.DBus.Properties")?
+        .member("PropertiesChanged")?
+        .build();
+    let mut props_stream =
+        zbus::MessageStream::for_match_rule(rule, manager.connection(), None).await?;
+
+    loop {
+        tokio::select! {
+            Some(_) = added.next() => print_waybar_json(manager).await,
+            Some(_) = removed.next() => print_waybar_json(manager).await,
+            Some(_) = props_stream.next() => print_waybar_json(manager).await,
+        }
+    }
+}
+
+async fn print_waybar_json(manager: &BluetoothManager) {
+    let Ok(snap) = manager.snapshot().await else {
+        return;
+    };
+
+    let (text, tooltip, class) = match snap.active_adapter {
+        None => (
+            "󰂲".to_string(),
+            "Sem adaptador Bluetooth".to_string(),
+            "disabled",
+        ),
+        Some(adapter) if !adapter.powered => (
+            "󰂲".to_string(),
+            format!("{} (desligado)", adapter.alias),
+            "off",
+        ),
+        Some(adapter) => {
+            let connected: Vec<&BluetoothDevice> =
+                snap.devices.iter().filter(|d| d.connected).collect();
+            let class = if adapter.discoverable {
+                "discoverable"
+            } else if !connected.is_empty() {
+                "connected"
+            } else {
+                "on"
+            };
+            let text = if let Some(first) = connected.first() {
+                match first.battery {
+                    Some(b) => format!("󰂱 {} {b}%", first.alias),
+                    None => format!("󰂱 {}", first.alias),
+                }
+            } else if adapter.discoverable {
+                "󰂰".to_string()
+            } else {
+                "󰂯".to_string()
+            };
+            let tooltip = if connected.is_empty() {
+                format!("{} ({})", adapter.alias, adapter.address)
+            } else {
+                let list: Vec<String> = connected
+                    .iter()
+                    .map(|d| match d.battery {
+                        Some(b) => format!("{} ({b}%)", d.alias),
+                        None => d.alias.clone(),
+                    })
+                    .collect();
+                format!("{}\n{}", adapter.alias, list.join("\n"))
+            };
+            (text, tooltip, class)
+        }
+    };
+
+    let json_escape = |s: &str| {
+        s.replace('\\', "\\\\")
+            .replace('"', "\\\"")
+            .replace('\n', "\\n")
+    };
+    println!(
+        "{{\"text\":\"{}\",\"tooltip\":\"{}\",\"class\":\"{}\"}}",
+        json_escape(&text),
+        json_escape(&tooltip),
+        class
+    );
+    let _ = io::stdout().flush();
 }
 
 async fn watch_events(manager: &BluetoothManager) -> Result<(), Box<dyn std::error::Error>> {
