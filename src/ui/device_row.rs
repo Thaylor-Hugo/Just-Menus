@@ -28,7 +28,6 @@ pub struct DeviceRow {
 pub enum DeviceRowMsg {
     ToggleExpandClicked,
     SetExpanded(bool),
-    #[allow(dead_code)]
     SetLanguage(Language),
     SetBusy(bool),
     PrimaryActionClicked,

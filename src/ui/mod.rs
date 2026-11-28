@@ -1,4 +1,5 @@
 mod device_row;
+mod paired_row;
 
 use std::sync::mpsc as std_mpsc;
 use std::thread;
@@ -9,6 +10,7 @@ use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use relm4::factory::FactoryVecDeque;
 use relm4::gtk;
 use relm4::gtk::gdk;
+use relm4::gtk::gio;
 use relm4::gtk::prelude::*;
 use relm4::prelude::*;
 use tokio::sync::{mpsc, oneshot};
@@ -21,6 +23,36 @@ use crate::dbus::agent::{AgentError, AgentEvent, register_agent, unregister_agen
 use crate::dbus::bluetooth::{AdapterInfo, BluetoothDevice, BluetoothManager, BluetoothSnapshot};
 use crate::i18n::{self, Language};
 use device_row::{DeviceRow, DeviceRowInit, DeviceRowMsg, DeviceRowOutput};
+use paired_row::{PairedRow, PairedRowInit, PairedRowMsg, PairedRowOutput};
+
+const REPO_URL: &str = env!("CARGO_PKG_REPOSITORY");
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActivePage {
+    Main,
+    PairedDevices,
+    Settings,
+    About,
+}
+
+impl ActivePage {
+    fn stack_name(self) -> &'static str {
+        match self {
+            Self::Main => "main",
+            Self::PairedDevices => "paired",
+            Self::Settings => "settings",
+            Self::About => "about",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ThemePreset {
+    Catppuccin,
+    TokyoNight,
+    Nord,
+    Gruvbox,
+}
 
 #[derive(Debug)]
 pub enum PairingPrompt {
@@ -43,6 +75,12 @@ enum BackendCmd {
     SetPowered(bool),
     ToggleDiscovery,
     ToggleDiscoverable,
+    ApplyVisibilityPolicy {
+        mode: DiscoverableMode,
+        timeout_secs: u32,
+    },
+    SetAdapterAlias(String),
+    SelectAdapter(String),
     Connect(String),
     Disconnect(String),
     Pair { path: String, auto_trust: bool },
@@ -57,29 +95,64 @@ enum BackendCmd {
 pub struct BluetoothApp {
     config: AppConfig,
     cmd_tx: mpsc::UnboundedSender<BackendCmd>,
+    active_page: ActivePage,
     devices_factory: FactoryVecDeque<DeviceRow>,
+    paired_factory: FactoryVecDeque<PairedRow>,
     snapshot: BluetoothSnapshot,
     expanded_path: Option<String>,
+    expanded_paired_path: Option<String>,
     busy: bool,
     status_message: Option<String>,
+    settings_feedback: Option<String>,
     pairing_prompt: Option<PairingPrompt>,
     pairing_entry: gtk::EntryBuffer,
+    adapter_alias_buffer: gtk::EntryBuffer,
+    primary_color_buffer: gtk::EntryBuffer,
+    secondary_color_buffer: gtk::EntryBuffer,
+    settings_guard: bool,
 }
 
 #[derive(Debug)]
 pub enum AppMsg {
+    Navigate(ActivePage),
     SnapshotUpdated(BluetoothSnapshot),
     BackendStatus(Option<String>),
     BackendError(String),
     SetBusy(bool),
+    ConnectedSuccess,
     AgentPrompt(Option<PairingPrompt>),
     PowerSwitchChanged(bool),
     ToggleScan,
     ToggleVisibility,
     DeviceRow(DeviceRowOutput),
+    PairedRow(PairedRowOutput),
     PairingConfirm(bool),
     PairingSubmitText,
     PairingCancelText,
+    SaveAdapterAlias,
+    SelectAdapterIdx(u32),
+    SetVisibilityModeIdx(u32),
+    SetTempTimeout(u32),
+    SetAutoTrust(bool),
+    SetShowUnnamed(bool),
+    SetAutoScanOnOpen(bool),
+    ToggleLanguage,
+    ApplyThemePreset(ThemePreset),
+    ApplyPrimaryColor,
+    ApplySecondaryColor,
+    SetBorderRadius(i32),
+    SetSpacing(i32),
+    SetRowPadding(i32),
+    SetAnchorIdx(u32),
+    SetMarginTop(i32),
+    SetMarginRight(i32),
+    SetMarginBottom(i32),
+    SetMarginLeft(i32),
+    SetCloseOnConnect(bool),
+    SetCloseOnFocusLoss(bool),
+    OpenConfigFile,
+    OpenStyleFile,
+    ReloadCss,
     EscapePressed,
     CloseRequested,
 }
@@ -92,6 +165,7 @@ impl SimpleComponent for BluetoothApp {
 
     view! {
         #[root]
+        #[name = "main_window"]
         gtk::Window {
             set_default_width: model.config.window_width,
             set_default_height: model.config.window_height,
@@ -100,195 +174,948 @@ impl SimpleComponent for BluetoothApp {
             #[name = "shell"]
             gtk::Box {
                 set_orientation: gtk::Orientation::Vertical,
-                set_spacing: 10,
                 set_margin_all: 14,
                 add_css_class: "bt-menu-shell",
 
-                // Cabeçalho
-                gtk::Box {
-                    set_orientation: gtk::Orientation::Horizontal,
-                    set_spacing: 8,
+                #[name = "stack"]
+                gtk::Stack {
+                    set_transition_type: gtk::StackTransitionType::SlideLeftRight,
+                    set_transition_duration: 180,
+                    set_vexpand: true,
+                    set_hexpand: true,
+                    #[watch]
+                    set_visible_child_name: model.active_page.stack_name(),
 
-                    gtk::Box {
+                    // ==================== PÁGINA PRINCIPAL ====================
+                    add_named[Some("main")] = &gtk::Box {
                         set_orientation: gtk::Orientation::Vertical,
-                        set_hexpand: true,
-                        set_spacing: 2,
+                        set_spacing: 10,
 
-                        gtk::Label {
+                        // Cabeçalho
+                        gtk::Box {
+                            set_orientation: gtk::Orientation::Horizontal,
+                            set_spacing: 6,
+
+                            gtk::Box {
+                                set_orientation: gtk::Orientation::Vertical,
+                                set_hexpand: true,
+                                set_spacing: 2,
+
+                                gtk::Label {
+                                    #[watch]
+                                    set_label: model
+                                        .snapshot
+                                        .active_adapter
+                                        .as_ref()
+                                        .map(|a| a.alias.as_str())
+                                        .unwrap_or_else(|| i18n::t(model.config.language).app_title),
+                                    set_halign: gtk::Align::Start,
+                                    set_ellipsize: gtk::pango::EllipsizeMode::End,
+                                    add_css_class: "bt-title",
+                                },
+
+                                gtk::Label {
+                                    #[watch]
+                                    set_label: &header_status_text(
+                                        &model.snapshot,
+                                        model.status_message.as_deref(),
+                                        model.config.language,
+                                    ),
+                                    set_halign: gtk::Align::Start,
+                                    set_ellipsize: gtk::pango::EllipsizeMode::End,
+                                    add_css_class: "bt-status",
+                                },
+                            },
+
+                            gtk::Button {
+                                add_css_class: "bt-icon-btn",
+                                #[watch]
+                                set_tooltip_text: Some(i18n::t(model.config.language).visibility_tooltip),
+                                #[watch]
+                                set_sensitive: adapter_powered(&model.snapshot),
+                                connect_clicked => AppMsg::ToggleVisibility,
+
+                                gtk::Image {
+                                    #[watch]
+                                    set_icon_name: Some(if adapter_discoverable(&model.snapshot) {
+                                        "view-reveal-symbolic"
+                                    } else {
+                                        "view-conceal-symbolic"
+                                    }),
+                                },
+                            },
+
+                            gtk::Button {
+                                add_css_class: "bt-icon-btn",
+                                #[watch]
+                                set_tooltip_text: Some(i18n::t(model.config.language).scan_tooltip),
+                                #[watch]
+                                set_sensitive: adapter_powered(&model.snapshot),
+                                connect_clicked => AppMsg::ToggleScan,
+
+                                gtk::Box {
+                                    set_orientation: gtk::Orientation::Horizontal,
+                                    gtk::Image {
+                                        set_icon_name: Some("view-refresh-symbolic"),
+                                        #[watch]
+                                        set_visible: !adapter_discovering(&model.snapshot),
+                                    },
+                                    gtk::Spinner {
+                                        #[watch]
+                                        set_visible: adapter_discovering(&model.snapshot),
+                                        #[watch]
+                                        set_spinning: adapter_discovering(&model.snapshot),
+                                    },
+                                },
+                            },
+
+                            #[name = "power_switch"]
+                            gtk::Switch {
+                                set_valign: gtk::Align::Center,
+                                #[watch]
+                                set_sensitive: model.snapshot.active_adapter.is_some(),
+                                connect_state_set[sender] => move |_, state| {
+                                    sender.input(AppMsg::PowerSwitchChanged(state));
+                                    gtk::glib::Propagation::Proceed
+                                },
+                            },
+
+                            #[name = "menu_button"]
+                            gtk::MenuButton {
+                                set_icon_name: "view-more-symbolic",
+                                add_css_class: "bt-icon-btn",
+                                #[watch]
+                                set_tooltip_text: Some(i18n::t(model.config.language).options_tooltip),
+
+                                #[wrap(Some)]
+                                set_popover: popover = &gtk::Popover {
+                                    add_css_class: "bt-menu-popover",
+
+                                    gtk::Box {
+                                        set_orientation: gtk::Orientation::Vertical,
+                                        set_spacing: 4,
+
+                                        gtk::Button {
+                                            #[watch]
+                                            set_label: i18n::t(model.config.language).menu_paired_devices,
+                                            set_has_frame: false,
+                                            add_css_class: "bt-popover-btn",
+                                            connect_clicked[sender, popover] => move |_| {
+                                                popover.popdown();
+                                                sender.input(AppMsg::Navigate(ActivePage::PairedDevices));
+                                            },
+                                        },
+
+                                        gtk::Button {
+                                            #[watch]
+                                            set_label: i18n::t(model.config.language).menu_settings,
+                                            set_has_frame: false,
+                                            add_css_class: "bt-popover-btn",
+                                            connect_clicked[sender, popover] => move |_| {
+                                                popover.popdown();
+                                                sender.input(AppMsg::Navigate(ActivePage::Settings));
+                                            },
+                                        },
+
+                                        gtk::Button {
+                                            #[watch]
+                                            set_label: i18n::t(model.config.language).menu_about,
+                                            set_has_frame: false,
+                                            add_css_class: "bt-popover-btn",
+                                            connect_clicked[sender, popover] => move |_| {
+                                                popover.popdown();
+                                                sender.input(AppMsg::Navigate(ActivePage::About));
+                                            },
+                                        },
+                                    },
+                                },
+                            },
+                        },
+
+                        // Banner inline de pareamento (Agent1)
+                        gtk::Revealer {
+                            set_transition_type: gtk::RevealerTransitionType::SlideDown,
                             #[watch]
-                            set_label: model
-                                .snapshot
-                                .active_adapter
-                                .as_ref()
-                                .map(|a| a.alias.as_str())
-                                .unwrap_or_else(|| i18n::t(model.config.language).app_title),
-                            set_halign: gtk::Align::Start,
-                            set_ellipsize: gtk::pango::EllipsizeMode::End,
-                            add_css_class: "bt-title",
+                            set_reveal_child: model.pairing_prompt.is_some(),
+
+                            gtk::Box {
+                                set_orientation: gtk::Orientation::Vertical,
+                                set_spacing: 8,
+                                add_css_class: "bt-pairing-box",
+
+                                gtk::Label {
+                                    #[watch]
+                                    set_label: &pairing_title(
+                                        model.pairing_prompt.as_ref(),
+                                        model.config.language,
+                                    ),
+                                    set_halign: gtk::Align::Start,
+                                    set_wrap: true,
+                                    add_css_class: "bt-device-name",
+                                },
+
+                                gtk::Label {
+                                    #[watch]
+                                    set_visible: pairing_code_text(model.pairing_prompt.as_ref()).is_some(),
+                                    #[watch]
+                                    set_label: &pairing_code_text(model.pairing_prompt.as_ref()).unwrap_or_default(),
+                                    set_halign: gtk::Align::Start,
+                                    add_css_class: "bt-title",
+                                },
+
+                                gtk::Box {
+                                    set_orientation: gtk::Orientation::Horizontal,
+                                    set_spacing: 6,
+                                    #[watch]
+                                    set_visible: is_confirmation_prompt(model.pairing_prompt.as_ref()),
+
+                                    gtk::Button {
+                                        #[watch]
+                                        set_label: confirm_btn_label(
+                                            model.pairing_prompt.as_ref(),
+                                            model.config.language,
+                                        ),
+                                        add_css_class: "bt-connect-btn",
+                                        connect_clicked => AppMsg::PairingConfirm(true),
+                                    },
+
+                                    gtk::Button {
+                                        #[watch]
+                                        set_label: i18n::t(model.config.language).reject,
+                                        add_css_class: "bt-action-btn",
+                                        connect_clicked => AppMsg::PairingConfirm(false),
+                                    },
+                                },
+
+                                gtk::Box {
+                                    set_orientation: gtk::Orientation::Horizontal,
+                                    set_spacing: 6,
+                                    #[watch]
+                                    set_visible: is_input_prompt(model.pairing_prompt.as_ref()),
+
+                                    gtk::Entry {
+                                        set_hexpand: true,
+                                        set_buffer: &model.pairing_entry,
+                                        connect_activate => AppMsg::PairingSubmitText,
+                                    },
+
+                                    gtk::Button {
+                                        #[watch]
+                                        set_label: i18n::t(model.config.language).send,
+                                        add_css_class: "bt-connect-btn",
+                                        connect_clicked => AppMsg::PairingSubmitText,
+                                    },
+
+                                    gtk::Button {
+                                        #[watch]
+                                        set_label: i18n::t(model.config.language).cancel,
+                                        add_css_class: "bt-action-btn",
+                                        connect_clicked => AppMsg::PairingCancelText,
+                                    },
+                                },
+                            },
+                        },
+
+                        // Lista de dispositivos
+                        gtk::ScrolledWindow {
+                            set_vexpand: true,
+                            set_hscrollbar_policy: gtk::PolicyType::Never,
+
+                            #[local_ref]
+                            devices_list -> gtk::ListBox {
+                                set_selection_mode: gtk::SelectionMode::None,
+                                add_css_class: "bt-list",
+                            },
+                        },
+                    },
+
+                    // ==================== DISPOSITIVOS PAREADOS ====================
+                    add_named[Some("paired")] = &gtk::Box {
+                        set_orientation: gtk::Orientation::Vertical,
+                        set_spacing: 10,
+
+                        gtk::Box {
+                            set_orientation: gtk::Orientation::Horizontal,
+                            set_spacing: 8,
+
+                            gtk::Button {
+                                set_icon_name: "go-previous-symbolic",
+                                add_css_class: "bt-icon-btn",
+                                #[watch]
+                                set_tooltip_text: Some(i18n::t(model.config.language).back_tooltip),
+                                connect_clicked => AppMsg::Navigate(ActivePage::Main),
+                            },
+
+                            gtk::Label {
+                                #[watch]
+                                set_label: i18n::t(model.config.language).paired_devices_title,
+                                set_halign: gtk::Align::Start,
+                                set_hexpand: true,
+                                add_css_class: "bt-title",
+                            },
                         },
 
                         gtk::Label {
                             #[watch]
-                            set_label: &header_status_text(
-                                &model.snapshot,
-                                model.status_message.as_deref(),
-                                model.config.language,
-                            ),
-                            set_halign: gtk::Align::Start,
-                            set_ellipsize: gtk::pango::EllipsizeMode::End,
+                            set_visible: model.paired_factory.is_empty(),
+                            #[watch]
+                            set_label: i18n::t(model.config.language).no_paired_devices,
+                            set_halign: gtk::Align::Center,
+                            set_margin_top: 24,
                             add_css_class: "bt-status",
                         },
-                    },
 
-                    gtk::Button {
-                        add_css_class: "bt-icon-btn",
-                        #[watch]
-                        set_tooltip_text: Some(i18n::t(model.config.language).visibility_tooltip),
-                        #[watch]
-                        set_sensitive: adapter_powered(&model.snapshot),
-                        connect_clicked => AppMsg::ToggleVisibility,
+                        gtk::ScrolledWindow {
+                            set_vexpand: true,
+                            set_hscrollbar_policy: gtk::PolicyType::Never,
 
-                        gtk::Image {
-                            #[watch]
-                            set_icon_name: Some(if adapter_discoverable(&model.snapshot) {
-                                "view-reveal-symbolic"
-                            } else {
-                                "view-conceal-symbolic"
-                            }),
-                        },
-                    },
-
-                    gtk::Button {
-                        add_css_class: "bt-icon-btn",
-                        #[watch]
-                        set_tooltip_text: Some(i18n::t(model.config.language).scan_tooltip),
-                        #[watch]
-                        set_sensitive: adapter_powered(&model.snapshot),
-                        connect_clicked => AppMsg::ToggleScan,
-
-                        gtk::Box {
-                            set_orientation: gtk::Orientation::Horizontal,
-                            gtk::Image {
-                                set_icon_name: Some("view-refresh-symbolic"),
-                                #[watch]
-                                set_visible: !adapter_discovering(&model.snapshot),
-                            },
-                            gtk::Spinner {
-                                #[watch]
-                                set_visible: adapter_discovering(&model.snapshot),
-                                #[watch]
-                                set_spinning: adapter_discovering(&model.snapshot),
+                            #[local_ref]
+                            paired_list -> gtk::ListBox {
+                                set_selection_mode: gtk::SelectionMode::None,
+                                add_css_class: "bt-list",
                             },
                         },
                     },
 
-                    #[name = "power_switch"]
-                    gtk::Switch {
-                        set_valign: gtk::Align::Center,
-                        #[watch]
-                        set_sensitive: model.snapshot.active_adapter.is_some(),
-                        connect_state_set[sender] => move |_, state| {
-                            sender.input(AppMsg::PowerSwitchChanged(state));
-                            gtk::glib::Propagation::Proceed
-                        },
-                    },
-                },
-
-                // Banner inline de pareamento (Agent1)
-                gtk::Revealer {
-                    set_transition_type: gtk::RevealerTransitionType::SlideDown,
-                    #[watch]
-                    set_reveal_child: model.pairing_prompt.is_some(),
-
-                    gtk::Box {
+                    // ==================== PERSONALIZAÇÃO ====================
+                    add_named[Some("settings")] = &gtk::Box {
                         set_orientation: gtk::Orientation::Vertical,
-                        set_spacing: 8,
-                        add_css_class: "bt-pairing-box",
+                        set_spacing: 10,
 
-                        gtk::Label {
-                            #[watch]
-                            set_label: &pairing_title(
-                                model.pairing_prompt.as_ref(),
-                                model.config.language,
-                            ),
-                            set_halign: gtk::Align::Start,
-                            set_wrap: true,
-                            add_css_class: "bt-device-name",
-                        },
-
-                        gtk::Label {
-                            #[watch]
-                            set_visible: pairing_code_text(model.pairing_prompt.as_ref()).is_some(),
-                            #[watch]
-                            set_label: &pairing_code_text(model.pairing_prompt.as_ref()).unwrap_or_default(),
-                            set_halign: gtk::Align::Start,
-                            add_css_class: "bt-title",
-                        },
-
-                        // Confirmação / Autorização
                         gtk::Box {
                             set_orientation: gtk::Orientation::Horizontal,
-                            set_spacing: 6,
-                            #[watch]
-                            set_visible: is_confirmation_prompt(model.pairing_prompt.as_ref()),
+                            set_spacing: 8,
 
                             gtk::Button {
+                                set_icon_name: "go-previous-symbolic",
+                                add_css_class: "bt-icon-btn",
                                 #[watch]
-                                set_label: confirm_btn_label(
-                                    model.pairing_prompt.as_ref(),
-                                    model.config.language,
-                                ),
-                                add_css_class: "bt-connect-btn",
-                                connect_clicked => AppMsg::PairingConfirm(true),
+                                set_tooltip_text: Some(i18n::t(model.config.language).back_tooltip),
+                                connect_clicked => AppMsg::Navigate(ActivePage::Main),
                             },
 
-                            gtk::Button {
+                            gtk::Label {
                                 #[watch]
-                                set_label: i18n::t(model.config.language).reject,
-                                add_css_class: "bt-action-btn",
-                                connect_clicked => AppMsg::PairingConfirm(false),
-                            },
-                        },
-
-                        // Entrada de PIN / Passkey
-                        gtk::Box {
-                            set_orientation: gtk::Orientation::Horizontal,
-                            set_spacing: 6,
-                            #[watch]
-                            set_visible: is_input_prompt(model.pairing_prompt.as_ref()),
-
-                            gtk::Entry {
+                                set_label: i18n::t(model.config.language).settings_title,
+                                set_halign: gtk::Align::Start,
                                 set_hexpand: true,
-                                set_buffer: &model.pairing_entry,
-                                connect_activate => AppMsg::PairingSubmitText,
+                                add_css_class: "bt-title",
                             },
 
                             gtk::Button {
-                                #[watch]
-                                set_label: i18n::t(model.config.language).send,
-                                add_css_class: "bt-connect-btn",
-                                connect_clicked => AppMsg::PairingSubmitText,
-                            },
-
-                            gtk::Button {
-                                #[watch]
-                                set_label: i18n::t(model.config.language).cancel,
                                 add_css_class: "bt-action-btn",
-                                connect_clicked => AppMsg::PairingCancelText,
+                                #[watch]
+                                set_label: match model.config.language {
+                                    Language::Pt => "PT",
+                                    Language::En => "EN",
+                                },
+                                #[watch]
+                                set_tooltip_text: Some(i18n::t(model.config.language).language_tooltip),
+                                connect_clicked => AppMsg::ToggleLanguage,
+                            },
+                        },
+
+                        gtk::Label {
+                            #[watch]
+                            set_visible: model.settings_feedback.is_some(),
+                            #[watch]
+                            set_label: model.settings_feedback.as_deref().unwrap_or(""),
+                            set_halign: gtk::Align::Start,
+                            add_css_class: "bt-subtitle",
+                        },
+
+                        gtk::ScrolledWindow {
+                            set_vexpand: true,
+                            set_hscrollbar_policy: gtk::PolicyType::Never,
+
+                            gtk::Box {
+                                set_orientation: gtk::Orientation::Vertical,
+                                set_spacing: 10,
+
+                                // Seção Bluetooth & Visibilidade
+                                gtk::Box {
+                                    set_orientation: gtk::Orientation::Vertical,
+                                    set_spacing: 6,
+                                    add_css_class: "bt-about-card",
+
+                                    gtk::Label {
+                                        #[watch]
+                                        set_label: i18n::t(model.config.language).bluetooth_section,
+                                        set_halign: gtk::Align::Start,
+                                        add_css_class: "bt-device-name",
+                                    },
+
+                                    // Adaptador (quando > 1)
+                                    gtk::Box {
+                                        set_orientation: gtk::Orientation::Horizontal,
+                                        set_spacing: 8,
+                                        #[watch]
+                                        set_visible: model.snapshot.adapters.len() > 1,
+
+                                        gtk::Label {
+                                            #[watch]
+                                            set_label: i18n::t(model.config.language).adapter_label,
+                                            set_hexpand: true,
+                                            set_halign: gtk::Align::Start,
+                                            add_css_class: "bt-subtitle",
+                                        },
+
+                                        #[name = "adapter_dropdown"]
+                                        gtk::DropDown {
+                                            connect_selected_notify[sender] => move |dd| {
+                                                sender.input(AppMsg::SelectAdapterIdx(dd.selected()));
+                                            },
+                                        },
+                                    },
+
+                                    // Nome do computador (Adapter1::Alias)
+                                    gtk::Label {
+                                        #[watch]
+                                        set_label: i18n::t(model.config.language).adapter_alias_label,
+                                        set_halign: gtk::Align::Start,
+                                        add_css_class: "bt-subtitle",
+                                    },
+
+                                    gtk::Box {
+                                        set_orientation: gtk::Orientation::Horizontal,
+                                        set_spacing: 6,
+
+                                        gtk::Entry {
+                                            set_hexpand: true,
+                                            set_buffer: &model.adapter_alias_buffer,
+                                            connect_activate => AppMsg::SaveAdapterAlias,
+                                        },
+
+                                        gtk::Button {
+                                            #[watch]
+                                            set_label: i18n::t(model.config.language).save,
+                                            add_css_class: "bt-connect-btn",
+                                            connect_clicked => AppMsg::SaveAdapterAlias,
+                                        },
+                                    },
+
+                                    // Modo de visibilidade
+                                    gtk::Box {
+                                        set_orientation: gtk::Orientation::Horizontal,
+                                        set_spacing: 8,
+
+                                        gtk::Label {
+                                            #[watch]
+                                            set_label: i18n::t(model.config.language).visibility_mode_label,
+                                            set_hexpand: true,
+                                            set_halign: gtk::Align::Start,
+                                            add_css_class: "bt-subtitle",
+                                        },
+
+                                        #[name = "visibility_dropdown"]
+                                        gtk::DropDown {
+                                            set_selected: visibility_to_idx(model.config.discoverable_mode),
+                                            connect_selected_notify[sender] => move |dd| {
+                                                sender.input(AppMsg::SetVisibilityModeIdx(dd.selected()));
+                                            },
+                                        },
+                                    },
+
+                                    // Timeout temporário
+                                    gtk::Box {
+                                        set_orientation: gtk::Orientation::Horizontal,
+                                        set_spacing: 8,
+                                        #[watch]
+                                        set_visible: model.config.discoverable_mode == DiscoverableMode::Temporary,
+
+                                        gtk::Label {
+                                            #[watch]
+                                            set_label: i18n::t(model.config.language).temp_timeout_label,
+                                            set_hexpand: true,
+                                            set_halign: gtk::Align::Start,
+                                            add_css_class: "bt-subtitle",
+                                        },
+
+                                        gtk::SpinButton {
+                                            set_range: (15.0, 600.0),
+                                            set_increments: (15.0, 60.0),
+                                            set_value: model.config.discoverable_timeout_secs as f64,
+                                            connect_value_changed[sender] => move |sb| {
+                                                sender.input(AppMsg::SetTempTimeout(sb.value() as u32));
+                                            },
+                                        },
+                                    },
+
+                                    // Auto-trust
+                                    gtk::Box {
+                                        set_orientation: gtk::Orientation::Horizontal,
+                                        set_spacing: 8,
+
+                                        gtk::Label {
+                                            #[watch]
+                                            set_label: i18n::t(model.config.language).auto_trust_label,
+                                            set_hexpand: true,
+                                            set_halign: gtk::Align::Start,
+                                            add_css_class: "bt-subtitle",
+                                        },
+
+                                        gtk::Switch {
+                                            set_active: model.config.auto_trust_on_pair,
+                                            connect_state_set[sender] => move |_, state| {
+                                                sender.input(AppMsg::SetAutoTrust(state));
+                                                gtk::glib::Propagation::Proceed
+                                            },
+                                        },
+                                    },
+
+                                    // Mostrar sem nome
+                                    gtk::Box {
+                                        set_orientation: gtk::Orientation::Horizontal,
+                                        set_spacing: 8,
+
+                                        gtk::Label {
+                                            #[watch]
+                                            set_label: i18n::t(model.config.language).show_unnamed_label,
+                                            set_hexpand: true,
+                                            set_halign: gtk::Align::Start,
+                                            add_css_class: "bt-subtitle",
+                                        },
+
+                                        gtk::Switch {
+                                            set_active: model.config.show_unnamed_devices,
+                                            connect_state_set[sender] => move |_, state| {
+                                                sender.input(AppMsg::SetShowUnnamed(state));
+                                                gtk::glib::Propagation::Proceed
+                                            },
+                                        },
+                                    },
+
+                                    // Auto-scan ao abrir
+                                    gtk::Box {
+                                        set_orientation: gtk::Orientation::Horizontal,
+                                        set_spacing: 8,
+
+                                        gtk::Label {
+                                            #[watch]
+                                            set_label: i18n::t(model.config.language).auto_scan_open_label,
+                                            set_hexpand: true,
+                                            set_halign: gtk::Align::Start,
+                                            add_css_class: "bt-subtitle",
+                                        },
+
+                                        gtk::Switch {
+                                            set_active: model.config.auto_scan_on_open,
+                                            connect_state_set[sender] => move |_, state| {
+                                                sender.input(AppMsg::SetAutoScanOnOpen(state));
+                                                gtk::glib::Propagation::Proceed
+                                            },
+                                        },
+                                    },
+                                },
+
+                                // Seção Aparência
+                                gtk::Box {
+                                    set_orientation: gtk::Orientation::Vertical,
+                                    set_spacing: 6,
+                                    add_css_class: "bt-about-card",
+
+                                    gtk::Label {
+                                        #[watch]
+                                        set_label: i18n::t(model.config.language).appearance_section,
+                                        set_halign: gtk::Align::Start,
+                                        add_css_class: "bt-device-name",
+                                    },
+
+                                    gtk::Label {
+                                        #[watch]
+                                        set_label: i18n::t(model.config.language).theme_presets_label,
+                                        set_halign: gtk::Align::Start,
+                                        add_css_class: "bt-subtitle",
+                                    },
+
+                                    gtk::Box {
+                                        set_orientation: gtk::Orientation::Horizontal,
+                                        set_spacing: 6,
+                                        set_homogeneous: true,
+
+                                        gtk::Button {
+                                            set_label: "Catppuccin",
+                                            add_css_class: "bt-action-btn",
+                                            connect_clicked => AppMsg::ApplyThemePreset(ThemePreset::Catppuccin),
+                                        },
+                                        gtk::Button {
+                                            set_label: "Tokyo",
+                                            add_css_class: "bt-action-btn",
+                                            connect_clicked => AppMsg::ApplyThemePreset(ThemePreset::TokyoNight),
+                                        },
+                                        gtk::Button {
+                                            set_label: "Nord",
+                                            add_css_class: "bt-action-btn",
+                                            connect_clicked => AppMsg::ApplyThemePreset(ThemePreset::Nord),
+                                        },
+                                        gtk::Button {
+                                            set_label: "Gruvbox",
+                                            add_css_class: "bt-action-btn",
+                                            connect_clicked => AppMsg::ApplyThemePreset(ThemePreset::Gruvbox),
+                                        },
+                                    },
+
+                                    gtk::Box {
+                                        set_orientation: gtk::Orientation::Horizontal,
+                                        set_spacing: 6,
+
+                                        gtk::Label {
+                                            #[watch]
+                                            set_label: i18n::t(model.config.language).primary_color_label,
+                                            set_hexpand: true,
+                                            set_halign: gtk::Align::Start,
+                                            add_css_class: "bt-subtitle",
+                                        },
+                                        gtk::Entry {
+                                            set_width_chars: 9,
+                                            set_buffer: &model.primary_color_buffer,
+                                            connect_activate => AppMsg::ApplyPrimaryColor,
+                                        },
+                                        gtk::Button {
+                                            #[watch]
+                                            set_label: i18n::t(model.config.language).save,
+                                            add_css_class: "bt-action-btn",
+                                            connect_clicked => AppMsg::ApplyPrimaryColor,
+                                        },
+                                    },
+
+                                    gtk::Box {
+                                        set_orientation: gtk::Orientation::Horizontal,
+                                        set_spacing: 6,
+
+                                        gtk::Label {
+                                            #[watch]
+                                            set_label: i18n::t(model.config.language).secondary_color_label,
+                                            set_hexpand: true,
+                                            set_halign: gtk::Align::Start,
+                                            add_css_class: "bt-subtitle",
+                                        },
+                                        gtk::Entry {
+                                            set_width_chars: 9,
+                                            set_buffer: &model.secondary_color_buffer,
+                                            connect_activate => AppMsg::ApplySecondaryColor,
+                                        },
+                                        gtk::Button {
+                                            #[watch]
+                                            set_label: i18n::t(model.config.language).save,
+                                            add_css_class: "bt-action-btn",
+                                            connect_clicked => AppMsg::ApplySecondaryColor,
+                                        },
+                                    },
+
+                                    gtk::Box {
+                                        set_orientation: gtk::Orientation::Horizontal,
+                                        set_spacing: 8,
+
+                                        gtk::Label {
+                                            #[watch]
+                                            set_label: i18n::t(model.config.language).border_radius_label,
+                                            set_hexpand: true,
+                                            set_halign: gtk::Align::Start,
+                                            add_css_class: "bt-subtitle",
+                                        },
+                                        gtk::SpinButton {
+                                            set_range: (0.0, 28.0),
+                                            set_increments: (1.0, 4.0),
+                                            set_value: model.config.border_radius as f64,
+                                            connect_value_changed[sender] => move |sb| {
+                                                sender.input(AppMsg::SetBorderRadius(sb.value() as i32));
+                                            },
+                                        },
+                                    },
+
+                                    gtk::Box {
+                                        set_orientation: gtk::Orientation::Horizontal,
+                                        set_spacing: 8,
+
+                                        gtk::Label {
+                                            #[watch]
+                                            set_label: i18n::t(model.config.language).spacing_label,
+                                            set_hexpand: true,
+                                            set_halign: gtk::Align::Start,
+                                            add_css_class: "bt-subtitle",
+                                        },
+                                        gtk::SpinButton {
+                                            set_range: (2.0, 24.0),
+                                            set_increments: (1.0, 4.0),
+                                            set_value: model.config.spacing as f64,
+                                            connect_value_changed[sender] => move |sb| {
+                                                sender.input(AppMsg::SetSpacing(sb.value() as i32));
+                                            },
+                                        },
+                                    },
+
+                                    gtk::Box {
+                                        set_orientation: gtk::Orientation::Horizontal,
+                                        set_spacing: 8,
+
+                                        gtk::Label {
+                                            #[watch]
+                                            set_label: i18n::t(model.config.language).row_padding_label,
+                                            set_hexpand: true,
+                                            set_halign: gtk::Align::Start,
+                                            add_css_class: "bt-subtitle",
+                                        },
+                                        gtk::SpinButton {
+                                            set_range: (0.0, 20.0),
+                                            set_increments: (1.0, 4.0),
+                                            set_value: model.config.row_padding as f64,
+                                            connect_value_changed[sender] => move |sb| {
+                                                sender.input(AppMsg::SetRowPadding(sb.value() as i32));
+                                            },
+                                        },
+                                    },
+
+                                    gtk::Box {
+                                        set_orientation: gtk::Orientation::Horizontal,
+                                        set_spacing: 8,
+
+                                        gtk::Label {
+                                            #[watch]
+                                            set_label: i18n::t(model.config.language).position_label,
+                                            set_hexpand: true,
+                                            set_halign: gtk::Align::Start,
+                                            add_css_class: "bt-subtitle",
+                                        },
+
+                                        gtk::DropDown::from_strings(&[
+                                            "top-right",
+                                            "top-left",
+                                            "bottom-right",
+                                            "bottom-left",
+                                            "center",
+                                        ]) {
+                                            set_selected: anchor_to_idx(&model.config.anchor),
+                                            connect_selected_notify[sender] => move |dd| {
+                                                sender.input(AppMsg::SetAnchorIdx(dd.selected()));
+                                            },
+                                        },
+                                    },
+
+                                    // Margens 2x2
+                                    gtk::Grid {
+                                        set_column_spacing: 8,
+                                        set_row_spacing: 6,
+
+                                        attach[0, 0, 1, 1] = &gtk::Label {
+                                            #[watch]
+                                            set_label: i18n::t(model.config.language).margin_top_label,
+                                            set_halign: gtk::Align::Start,
+                                            add_css_class: "bt-subtitle",
+                                        },
+                                        attach[1, 0, 1, 1] = &gtk::SpinButton {
+                                            set_range: (0.0, 120.0),
+                                            set_increments: (2.0, 10.0),
+                                            set_value: model.config.margin_top as f64,
+                                            connect_value_changed[sender] => move |sb| {
+                                                sender.input(AppMsg::SetMarginTop(sb.value() as i32));
+                                            },
+                                        },
+                                        attach[0, 1, 1, 1] = &gtk::Label {
+                                            #[watch]
+                                            set_label: i18n::t(model.config.language).margin_right_label,
+                                            set_halign: gtk::Align::Start,
+                                            add_css_class: "bt-subtitle",
+                                        },
+                                        attach[1, 1, 1, 1] = &gtk::SpinButton {
+                                            set_range: (0.0, 120.0),
+                                            set_increments: (2.0, 10.0),
+                                            set_value: model.config.margin_right as f64,
+                                            connect_value_changed[sender] => move |sb| {
+                                                sender.input(AppMsg::SetMarginRight(sb.value() as i32));
+                                            },
+                                        },
+                                        attach[0, 2, 1, 1] = &gtk::Label {
+                                            #[watch]
+                                            set_label: i18n::t(model.config.language).margin_bottom_label,
+                                            set_halign: gtk::Align::Start,
+                                            add_css_class: "bt-subtitle",
+                                        },
+                                        attach[1, 2, 1, 1] = &gtk::SpinButton {
+                                            set_range: (0.0, 120.0),
+                                            set_increments: (2.0, 10.0),
+                                            set_value: model.config.margin_bottom as f64,
+                                            connect_value_changed[sender] => move |sb| {
+                                                sender.input(AppMsg::SetMarginBottom(sb.value() as i32));
+                                            },
+                                        },
+                                        attach[0, 3, 1, 1] = &gtk::Label {
+                                            #[watch]
+                                            set_label: i18n::t(model.config.language).margin_left_label,
+                                            set_halign: gtk::Align::Start,
+                                            add_css_class: "bt-subtitle",
+                                        },
+                                        attach[1, 3, 1, 1] = &gtk::SpinButton {
+                                            set_range: (0.0, 120.0),
+                                            set_increments: (2.0, 10.0),
+                                            set_value: model.config.margin_left as f64,
+                                            connect_value_changed[sender] => move |sb| {
+                                                sender.input(AppMsg::SetMarginLeft(sb.value() as i32));
+                                            },
+                                        },
+                                    },
+                                },
+
+                                // Seção Comportamento
+                                gtk::Box {
+                                    set_orientation: gtk::Orientation::Vertical,
+                                    set_spacing: 6,
+                                    add_css_class: "bt-about-card",
+
+                                    gtk::Label {
+                                        #[watch]
+                                        set_label: i18n::t(model.config.language).behavior_section,
+                                        set_halign: gtk::Align::Start,
+                                        add_css_class: "bt-device-name",
+                                    },
+
+                                    gtk::Box {
+                                        set_orientation: gtk::Orientation::Horizontal,
+                                        set_spacing: 8,
+
+                                        gtk::Label {
+                                            #[watch]
+                                            set_label: i18n::t(model.config.language).close_on_connect_label,
+                                            set_hexpand: true,
+                                            set_halign: gtk::Align::Start,
+                                            add_css_class: "bt-subtitle",
+                                        },
+                                        gtk::Switch {
+                                            set_active: model.config.close_on_connect,
+                                            connect_state_set[sender] => move |_, state| {
+                                                sender.input(AppMsg::SetCloseOnConnect(state));
+                                                gtk::glib::Propagation::Proceed
+                                            },
+                                        },
+                                    },
+
+                                    gtk::Box {
+                                        set_orientation: gtk::Orientation::Horizontal,
+                                        set_spacing: 8,
+
+                                        gtk::Label {
+                                            #[watch]
+                                            set_label: i18n::t(model.config.language).close_on_focus_loss_label,
+                                            set_hexpand: true,
+                                            set_halign: gtk::Align::Start,
+                                            add_css_class: "bt-subtitle",
+                                        },
+                                        gtk::Switch {
+                                            set_active: model.config.close_on_focus_loss,
+                                            connect_state_set[sender] => move |_, state| {
+                                                sender.input(AppMsg::SetCloseOnFocusLoss(state));
+                                                gtk::glib::Propagation::Proceed
+                                            },
+                                        },
+                                    },
+                                },
+
+                                // Seção Arquivos
+                                gtk::Box {
+                                    set_orientation: gtk::Orientation::Vertical,
+                                    set_spacing: 6,
+                                    add_css_class: "bt-about-card",
+
+                                    gtk::Label {
+                                        #[watch]
+                                        set_label: i18n::t(model.config.language).files_section,
+                                        set_halign: gtk::Align::Start,
+                                        add_css_class: "bt-device-name",
+                                    },
+
+                                    gtk::Box {
+                                        set_orientation: gtk::Orientation::Horizontal,
+                                        set_spacing: 6,
+
+                                        gtk::Button {
+                                            #[watch]
+                                            set_label: i18n::t(model.config.language).open_config,
+                                            set_hexpand: true,
+                                            add_css_class: "bt-action-btn",
+                                            connect_clicked => AppMsg::OpenConfigFile,
+                                        },
+                                        gtk::Button {
+                                            #[watch]
+                                            set_label: i18n::t(model.config.language).open_style,
+                                            set_hexpand: true,
+                                            add_css_class: "bt-action-btn",
+                                            connect_clicked => AppMsg::OpenStyleFile,
+                                        },
+                                    },
+
+                                    gtk::Button {
+                                        #[watch]
+                                        set_label: i18n::t(model.config.language).reload_css,
+                                        add_css_class: "bt-connect-btn",
+                                        connect_clicked => AppMsg::ReloadCss,
+                                    },
+                                },
                             },
                         },
                     },
-                },
 
-                // Lista de dispositivos
-                gtk::ScrolledWindow {
-                    set_vexpand: true,
-                    set_hscrollbar_policy: gtk::PolicyType::Never,
+                    // ==================== SOBRE ====================
+                    add_named[Some("about")] = &gtk::Box {
+                        set_orientation: gtk::Orientation::Vertical,
+                        set_spacing: 12,
 
-                    #[local_ref]
-                    devices_list -> gtk::ListBox {
-                        set_selection_mode: gtk::SelectionMode::None,
-                        add_css_class: "bt-list",
+                        gtk::Box {
+                            set_orientation: gtk::Orientation::Horizontal,
+                            set_spacing: 8,
+
+                            gtk::Button {
+                                set_icon_name: "go-previous-symbolic",
+                                add_css_class: "bt-icon-btn",
+                                #[watch]
+                                set_tooltip_text: Some(i18n::t(model.config.language).back_tooltip),
+                                connect_clicked => AppMsg::Navigate(ActivePage::Main),
+                            },
+
+                            gtk::Label {
+                                #[watch]
+                                set_label: i18n::t(model.config.language).about_title,
+                                set_halign: gtk::Align::Start,
+                                add_css_class: "bt-title",
+                            },
+                        },
+
+                        gtk::Box {
+                            set_orientation: gtk::Orientation::Vertical,
+                            set_spacing: 8,
+                            add_css_class: "bt-about-card",
+
+                            gtk::Label {
+                                set_label: env!("CARGO_PKG_NAME"),
+                                set_halign: gtk::Align::Start,
+                                add_css_class: "bt-title",
+                            },
+
+                            gtk::Label {
+                                set_label: concat!("v", env!("CARGO_PKG_VERSION")),
+                                set_halign: gtk::Align::Start,
+                                add_css_class: "bt-subtitle",
+                            },
+
+                            gtk::Label {
+                                #[watch]
+                                set_label: i18n::t(model.config.language).about_description,
+                                set_halign: gtk::Align::Start,
+                                set_wrap: true,
+                            },
+
+                            gtk::Label {
+                                set_label: "Rust • GTK4 • Relm4 • gtk4-layer-shell • zbus",
+                                set_halign: gtk::Align::Start,
+                                add_css_class: "bt-subtitle",
+                            },
+
+                            gtk::LinkButton {
+                                set_uri: REPO_URL,
+                                #[watch]
+                                set_label: i18n::t(model.config.language).about_github,
+                                set_halign: gtk::Align::Start,
+                            },
+                        },
                     },
                 },
             }
@@ -310,6 +1137,10 @@ impl SimpleComponent for BluetoothApp {
             .launch(gtk::ListBox::default())
             .forward(sender.input_sender(), AppMsg::DeviceRow);
 
+        let paired_factory = FactoryVecDeque::builder()
+            .launch(gtk::ListBox::default())
+            .forward(sender.input_sender(), AppMsg::PairedRow);
+
         let key_controller = gtk::EventControllerKey::new();
         let key_sender = sender.input_sender().clone();
         key_controller.connect_key_pressed(move |_, key, _, _| {
@@ -321,41 +1152,84 @@ impl SimpleComponent for BluetoothApp {
         });
         root.add_controller(key_controller);
 
-        let close_on_focus_loss = config.close_on_focus_loss;
-        root.connect_is_active_notify(move |win| {
-            if close_on_focus_loss && !win.is_active() {
-                win.close();
-            }
-        });
-
         let close_sender = sender.input_sender().clone();
         root.connect_close_request(move |_| {
             let _ = close_sender.send(AppMsg::CloseRequested);
             gtk::glib::Propagation::Proceed
         });
 
+        let primary_color_buffer = gtk::EntryBuffer::new(Some(&config.primary_color));
+        let secondary_color_buffer = gtk::EntryBuffer::new(Some(&config.secondary_color));
+
         let model = Self {
             config,
             cmd_tx,
+            active_page: ActivePage::Main,
             devices_factory,
+            paired_factory,
             snapshot: BluetoothSnapshot::default(),
             expanded_path: None,
+            expanded_paired_path: None,
             busy: false,
             status_message: None,
+            settings_feedback: None,
             pairing_prompt: None,
             pairing_entry: gtk::EntryBuffer::new(None::<&str>),
+            adapter_alias_buffer: gtk::EntryBuffer::new(None::<&str>),
+            primary_color_buffer,
+            secondary_color_buffer,
+            settings_guard: false,
         };
 
         let devices_list = model.devices_factory.widget();
+        let paired_list = model.paired_factory.widget();
         let widgets = view_output!();
+
+        update_visibility_dropdown_labels(&widgets.visibility_dropdown, model.config.language);
+
+        let focus_flag = model.config.close_on_focus_loss;
+        let active_page_win = root.clone();
+        // Usa check simples via is_active_notify respeitando alteração dinâmica em config
+        let _ = focus_flag;
+        active_page_win.connect_is_active_notify(move |win| {
+            // Lido a partir do arquivo salvo se alterado em runtime? Não: usamos propriedade no widget via data ou flag;
+            // para evitar I/O no evento de foco, verificamos o título/dados ou fechamos conforme estado atual.
+            if !win.is_active() && win.is_visible() {
+                // O fechamento real respeita `close_on_focus_loss` armazenado via `set_focus_loss_flag`.
+                if unsafe { win.data::<bool>("close_on_focus_loss") }
+                    .is_none_or(|ptr| unsafe { *ptr.as_ref() })
+                {
+                    win.close();
+                }
+            }
+        });
+        unsafe {
+            root.set_data("close_on_focus_loss", model.config.close_on_focus_loss);
+        }
+
         ComponentParts { model, widgets }
     }
 
     fn update(&mut self, msg: Self::Input, _sender: ComponentSender<Self>) {
         match msg {
+            AppMsg::Navigate(page) => {
+                self.active_page = page;
+                self.settings_feedback = None;
+                if page == ActivePage::Settings
+                    && let Some(adapter) = &self.snapshot.active_adapter
+                {
+                    self.adapter_alias_buffer.set_text(&adapter.alias);
+                }
+            }
             AppMsg::SnapshotUpdated(snap) => {
+                let first_adapter = self.snapshot.active_adapter.is_none();
                 self.snapshot = snap;
-                self.rebuild_device_list();
+                if first_adapter
+                    && let Some(adapter) = &self.snapshot.active_adapter
+                {
+                    self.adapter_alias_buffer.set_text(&adapter.alias);
+                }
+                self.rebuild_device_lists();
             }
             AppMsg::BackendStatus(status) => {
                 self.status_message = status;
@@ -368,6 +1242,14 @@ impl SimpleComponent for BluetoothApp {
             AppMsg::SetBusy(busy) => {
                 self.busy = busy;
                 self.sync_row_busy();
+            }
+            AppMsg::ConnectedSuccess => {
+                if self.config.close_on_connect {
+                    self.shutdown_backend();
+                    if let Some(app) = gio::Application::default() {
+                        app.quit();
+                    }
+                }
             }
             AppMsg::AgentPrompt(prompt) => {
                 self.pairing_entry.set_text("");
@@ -391,27 +1273,15 @@ impl SimpleComponent for BluetoothApp {
             }
             AppMsg::DeviceRow(output) => match output {
                 DeviceRowOutput::ToggleExpand(path) => {
-                    if self.expanded_path.as_deref() == Some(path.as_str()) {
-                        self.expanded_path = None;
+                    self.expanded_path = if self.expanded_path.as_deref() == Some(path.as_str()) {
+                        None
                     } else {
-                        self.expanded_path = Some(path);
-                    }
+                        Some(path)
+                    };
                     self.sync_row_expansion();
                 }
-                DeviceRowOutput::Connect(dev) => {
-                    self.busy = true;
-                    self.sync_row_busy();
-                    let _ = self
-                        .cmd_tx
-                        .send(BackendCmd::Connect(dev.path.as_str().to_string()));
-                }
-                DeviceRowOutput::Disconnect(dev) => {
-                    self.busy = true;
-                    self.sync_row_busy();
-                    let _ = self
-                        .cmd_tx
-                        .send(BackendCmd::Disconnect(dev.path.as_str().to_string()));
-                }
+                DeviceRowOutput::Connect(dev) => self.send_connect(dev),
+                DeviceRowOutput::Disconnect(dev) => self.send_disconnect(dev),
                 DeviceRowOutput::Pair(dev) => {
                     self.busy = true;
                     self.sync_row_busy();
@@ -420,29 +1290,43 @@ impl SimpleComponent for BluetoothApp {
                         auto_trust: self.config.auto_trust_on_pair,
                     });
                 }
-                DeviceRowOutput::Remove(dev) => {
-                    self.busy = true;
-                    self.sync_row_busy();
-                    let _ = self
-                        .cmd_tx
-                        .send(BackendCmd::Remove(dev.path.as_str().to_string()));
-                }
+                DeviceRowOutput::Remove(dev) => self.send_remove(dev),
                 DeviceRowOutput::Rename { path, alias } => {
-                    let _ = self
-                        .cmd_tx
-                        .send(BackendCmd::RenameDevice { path, alias });
+                    let _ = self.cmd_tx.send(BackendCmd::RenameDevice { path, alias });
                 }
                 DeviceRowOutput::SetTrusted { path, trusted } => {
-                    let _ = self
-                        .cmd_tx
-                        .send(BackendCmd::SetTrusted { path, trusted });
+                    let _ = self.cmd_tx.send(BackendCmd::SetTrusted { path, trusted });
                 }
                 DeviceRowOutput::SetBlocked { path, blocked } => {
-                    let _ = self
-                        .cmd_tx
-                        .send(BackendCmd::SetBlocked { path, blocked });
+                    let _ = self.cmd_tx.send(BackendCmd::SetBlocked { path, blocked });
                 }
                 DeviceRowOutput::CopiedFeedback(msg) => {
+                    self.status_message = Some(msg);
+                }
+            },
+            AppMsg::PairedRow(output) => match output {
+                PairedRowOutput::ToggleExpand(path) => {
+                    self.expanded_paired_path =
+                        if self.expanded_paired_path.as_deref() == Some(path.as_str()) {
+                            None
+                        } else {
+                            Some(path)
+                        };
+                    self.sync_paired_expansion();
+                }
+                PairedRowOutput::Connect(dev) => self.send_connect(dev),
+                PairedRowOutput::Disconnect(dev) => self.send_disconnect(dev),
+                PairedRowOutput::Remove(dev) => self.send_remove(dev),
+                PairedRowOutput::Rename { path, alias } => {
+                    let _ = self.cmd_tx.send(BackendCmd::RenameDevice { path, alias });
+                }
+                PairedRowOutput::SetTrusted { path, trusted } => {
+                    let _ = self.cmd_tx.send(BackendCmd::SetTrusted { path, trusted });
+                }
+                PairedRowOutput::SetBlocked { path, blocked } => {
+                    let _ = self.cmd_tx.send(BackendCmd::SetBlocked { path, blocked });
+                }
+                PairedRowOutput::CopiedFeedback(msg) => {
                     self.status_message = Some(msg);
                 }
             },
@@ -469,9 +1353,171 @@ impl SimpleComponent for BluetoothApp {
                     .cmd_tx
                     .send(BackendCmd::RespondPairing(PairingReply::Text(None)));
             }
+            AppMsg::SaveAdapterAlias => {
+                let alias = self.adapter_alias_buffer.text().trim().to_string();
+                if !alias.is_empty() {
+                    let _ = self.cmd_tx.send(BackendCmd::SetAdapterAlias(alias));
+                }
+            }
+            AppMsg::SelectAdapterIdx(idx) => {
+                if self.settings_guard {
+                    return;
+                }
+                if let Some(adapter) = self.snapshot.adapters.get(idx as usize) {
+                    self.config.preferred_adapter = adapter.path.as_str().to_string();
+                    self.config.save();
+                    let _ = self
+                        .cmd_tx
+                        .send(BackendCmd::SelectAdapter(adapter.path.as_str().to_string()));
+                }
+            }
+            AppMsg::SetVisibilityModeIdx(idx) => {
+                if self.settings_guard {
+                    return;
+                }
+                let mode = idx_to_visibility(idx);
+                if mode != self.config.discoverable_mode {
+                    self.config.discoverable_mode = mode;
+                    self.config.save();
+                    let _ = self.cmd_tx.send(BackendCmd::ApplyVisibilityPolicy {
+                        mode,
+                        timeout_secs: self.config.discoverable_timeout_secs,
+                    });
+                }
+            }
+            AppMsg::SetTempTimeout(secs) => {
+                if secs != self.config.discoverable_timeout_secs {
+                    self.config.discoverable_timeout_secs = secs;
+                    self.config.save();
+                    if self.config.discoverable_mode == DiscoverableMode::Temporary {
+                        let _ = self.cmd_tx.send(BackendCmd::ApplyVisibilityPolicy {
+                            mode: DiscoverableMode::Temporary,
+                            timeout_secs: secs,
+                        });
+                    }
+                }
+            }
+            AppMsg::SetAutoTrust(val) => {
+                self.config.auto_trust_on_pair = val;
+                self.config.save();
+            }
+            AppMsg::SetShowUnnamed(val) => {
+                self.config.show_unnamed_devices = val;
+                self.config.save();
+                self.rebuild_device_lists();
+            }
+            AppMsg::SetAutoScanOnOpen(val) => {
+                self.config.auto_scan_on_open = val;
+                self.config.save();
+            }
+            AppMsg::ToggleLanguage => {
+                self.config.language = match self.config.language {
+                    Language::Pt => Language::En,
+                    Language::En => Language::Pt,
+                };
+                self.config.save();
+                self.sync_row_language();
+            }
+            AppMsg::ApplyThemePreset(preset) => {
+                let (primary, secondary, bg, text) = match preset {
+                    ThemePreset::Catppuccin => ("#89b4fa", "#313244", "#181825", "#cdd6f4"),
+                    ThemePreset::TokyoNight => ("#7aa2f7", "#24283b", "#1a1b26", "#c0caf5"),
+                    ThemePreset::Nord => ("#88c0d0", "#3b4252", "#2e3440", "#eceff4"),
+                    ThemePreset::Gruvbox => ("#fabd2f", "#3c3836", "#282828", "#ebdbb2"),
+                };
+                self.config.primary_color = primary.to_string();
+                self.config.secondary_color = secondary.to_string();
+                self.config.bg_color = bg.to_string();
+                self.config.text_color = text.to_string();
+                self.primary_color_buffer.set_text(primary);
+                self.secondary_color_buffer.set_text(secondary);
+                self.config.save();
+                config::apply_css(&self.config);
+            }
+            AppMsg::ApplyPrimaryColor => {
+                let color = self.primary_color_buffer.text().trim().to_string();
+                if !color.is_empty() {
+                    self.config.primary_color = color;
+                    self.config.save();
+                    config::apply_css(&self.config);
+                }
+            }
+            AppMsg::ApplySecondaryColor => {
+                let color = self.secondary_color_buffer.text().trim().to_string();
+                if !color.is_empty() {
+                    self.config.secondary_color = color;
+                    self.config.save();
+                    config::apply_css(&self.config);
+                }
+            }
+            AppMsg::SetBorderRadius(val) => {
+                self.config.border_radius = val;
+                self.config.save();
+                config::apply_css(&self.config);
+            }
+            AppMsg::SetSpacing(val) => {
+                self.config.spacing = val;
+                self.config.save();
+                config::apply_css(&self.config);
+            }
+            AppMsg::SetRowPadding(val) => {
+                self.config.row_padding = val;
+                self.config.save();
+                config::apply_css(&self.config);
+            }
+            AppMsg::SetAnchorIdx(idx) => {
+                let anchor = idx_to_anchor(idx);
+                if anchor != self.config.anchor {
+                    self.config.anchor = anchor.to_string();
+                    self.config.save();
+                }
+            }
+            AppMsg::SetMarginTop(v) => {
+                self.config.margin_top = v;
+                self.config.save();
+            }
+            AppMsg::SetMarginRight(v) => {
+                self.config.margin_right = v;
+                self.config.save();
+            }
+            AppMsg::SetMarginBottom(v) => {
+                self.config.margin_bottom = v;
+                self.config.save();
+            }
+            AppMsg::SetMarginLeft(v) => {
+                self.config.margin_left = v;
+                self.config.save();
+            }
+            AppMsg::SetCloseOnConnect(v) => {
+                self.config.close_on_connect = v;
+                self.config.save();
+            }
+            AppMsg::SetCloseOnFocusLoss(v) => {
+                self.config.close_on_focus_loss = v;
+                self.config.save();
+            }
+            AppMsg::OpenConfigFile => {
+                if let Some((_, cfg_path, _)) = config::paths() {
+                    open_file_in_system(&cfg_path);
+                }
+            }
+            AppMsg::OpenStyleFile => {
+                if let Some((_, _, style_path)) = config::paths() {
+                    open_file_in_system(&style_path);
+                }
+            }
+            AppMsg::ReloadCss => {
+                config::apply_css(&self.config);
+                self.settings_feedback =
+                    Some(i18n::t(self.config.language).css_reloaded.to_string());
+            }
             AppMsg::EscapePressed => {
+                if self.active_page != ActivePage::Main {
+                    self.active_page = ActivePage::Main;
+                    return;
+                }
                 self.shutdown_backend();
-                if let Some(app) = gtk::gio::Application::default() {
+                if let Some(app) = gio::Application::default() {
                     app.quit();
                 }
             }
@@ -484,29 +1530,74 @@ impl SimpleComponent for BluetoothApp {
     fn post_view(&self, widgets: &mut Self::Widgets, _sender: ComponentSender<Self>) {
         let powered = adapter_powered(&self.snapshot);
         if widgets.power_switch.is_active() != powered {
-            // Atualiza o switch sem disparar novo comando D-Bus.
             widgets.power_switch.set_active(powered);
+        }
+
+        apply_layer_anchor(&widgets.main_window, &self.config);
+        unsafe {
+            widgets
+                .main_window
+                .set_data("close_on_focus_loss", self.config.close_on_focus_loss);
         }
     }
 }
 
 impl BluetoothApp {
-    fn rebuild_device_list(&mut self) {
-        let mut guard = self.devices_factory.guard();
-        guard.clear();
+    fn send_connect(&mut self, dev: BluetoothDevice) {
+        self.busy = true;
+        self.sync_row_busy();
+        let _ = self
+            .cmd_tx
+            .send(BackendCmd::Connect(dev.path.as_str().to_string()));
+    }
 
-        let show_unnamed = self.config.show_unnamed_devices;
-        for dev in &self.snapshot.devices {
-            if !show_unnamed && dev.name.is_none() && !dev.paired && !dev.connected {
-                continue;
+    fn send_disconnect(&mut self, dev: BluetoothDevice) {
+        self.busy = true;
+        self.sync_row_busy();
+        let _ = self
+            .cmd_tx
+            .send(BackendCmd::Disconnect(dev.path.as_str().to_string()));
+    }
+
+    fn send_remove(&mut self, dev: BluetoothDevice) {
+        self.busy = true;
+        self.sync_row_busy();
+        let _ = self
+            .cmd_tx
+            .send(BackendCmd::Remove(dev.path.as_str().to_string()));
+    }
+
+    fn rebuild_device_lists(&mut self) {
+        {
+            let mut guard = self.devices_factory.guard();
+            guard.clear();
+
+            let show_unnamed = self.config.show_unnamed_devices;
+            for dev in &self.snapshot.devices {
+                if !show_unnamed && dev.name.is_none() && !dev.paired && !dev.connected {
+                    continue;
+                }
+                let expanded = self.expanded_path.as_deref() == Some(dev.path.as_str());
+                guard.push_back(DeviceRowInit {
+                    device: dev.clone(),
+                    lang: self.config.language,
+                    expanded,
+                    busy: self.busy,
+                });
             }
-            let expanded = self.expanded_path.as_deref() == Some(dev.path.as_str());
-            guard.push_back(DeviceRowInit {
-                device: dev.clone(),
-                lang: self.config.language,
-                expanded,
-                busy: self.busy,
-            });
+        }
+
+        {
+            let mut guard = self.paired_factory.guard();
+            guard.clear();
+            for dev in self.snapshot.devices.iter().filter(|d| d.paired) {
+                let expanded = self.expanded_paired_path.as_deref() == Some(dev.path.as_str());
+                guard.push_back(PairedRowInit {
+                    device: dev.clone(),
+                    lang: self.config.language,
+                    expanded,
+                });
+            }
         }
     }
 
@@ -520,9 +1611,31 @@ impl BluetoothApp {
         }
     }
 
+    fn sync_paired_expansion(&self) {
+        for i in 0..self.paired_factory.len() {
+            if let Some(row) = self.paired_factory.get(i) {
+                let expanded =
+                    self.expanded_paired_path.as_deref() == Some(row.device.path.as_str());
+                self.paired_factory
+                    .send(i, PairedRowMsg::SetExpanded(expanded));
+            }
+        }
+    }
+
     fn sync_row_busy(&self) {
         for i in 0..self.devices_factory.len() {
             self.devices_factory.send(i, DeviceRowMsg::SetBusy(self.busy));
+        }
+    }
+
+    fn sync_row_language(&self) {
+        for i in 0..self.devices_factory.len() {
+            self.devices_factory
+                .send(i, DeviceRowMsg::SetLanguage(self.config.language));
+        }
+        for i in 0..self.paired_factory.len() {
+            self.paired_factory
+                .send(i, PairedRowMsg::SetLanguage(self.config.language));
         }
     }
 
@@ -531,6 +1644,61 @@ impl BluetoothApp {
         if self.cmd_tx.send(BackendCmd::Shutdown(done_tx)).is_ok() {
             let _ = done_rx.recv_timeout(Duration::from_millis(500));
         }
+    }
+}
+
+fn open_file_in_system(path: &std::path::Path) {
+    let file = gio::File::for_path(path);
+    let launcher = gtk::FileLauncher::new(Some(&file));
+    launcher.launch(None::<&gtk::Window>, None::<&gio::Cancellable>, |_| {});
+}
+
+fn update_visibility_dropdown_labels(dd: &gtk::DropDown, lang: Language) {
+    let s = i18n::t(lang);
+    let list = gtk::StringList::new(&[
+        s.vis_while_open,
+        s.vis_always,
+        s.vis_hidden,
+        s.vis_temporary,
+    ]);
+    dd.set_model(Some(&list));
+}
+
+fn visibility_to_idx(mode: DiscoverableMode) -> u32 {
+    match mode {
+        DiscoverableMode::WhileOpen => 0,
+        DiscoverableMode::Always => 1,
+        DiscoverableMode::Hidden => 2,
+        DiscoverableMode::Temporary => 3,
+    }
+}
+
+fn idx_to_visibility(idx: u32) -> DiscoverableMode {
+    match idx {
+        1 => DiscoverableMode::Always,
+        2 => DiscoverableMode::Hidden,
+        3 => DiscoverableMode::Temporary,
+        _ => DiscoverableMode::WhileOpen,
+    }
+}
+
+fn anchor_to_idx(anchor: &str) -> u32 {
+    match anchor {
+        "top-left" => 1,
+        "bottom-right" => 2,
+        "bottom-left" => 3,
+        "center" => 4,
+        _ => 0,
+    }
+}
+
+fn idx_to_anchor(idx: u32) -> &'static str {
+    match idx {
+        1 => "top-left",
+        2 => "bottom-right",
+        3 => "bottom-left",
+        4 => "center",
+        _ => "top-right",
     }
 }
 
@@ -556,7 +1724,7 @@ fn spawn_backend_worker(
 
             let preferred = (!config.preferred_adapter.is_empty())
                 .then_some(config.preferred_adapter.as_str());
-            let manager = match BluetoothManager::new(connection, preferred).await {
+            let mut manager = match BluetoothManager::new(connection, preferred).await {
                 Ok(m) => m,
                 Err(e) => {
                     let _ = ui_tx.send(AppMsg::BackendError(format!("BlueZ erro: {e}")));
@@ -569,20 +1737,9 @@ fn spawn_backend_worker(
                 tracing::warn!("Não foi possível registrar Agent1: {e}");
             }
 
-            // Configura visibilidade inicial conforme preferência.
-            match config.discoverable_mode {
-                DiscoverableMode::WhileOpen | DiscoverableMode::Always => {
-                    let _ = manager.set_discoverable(true, Some(0)).await;
-                }
-                DiscoverableMode::Hidden => {
-                    let _ = manager.set_discoverable(false, None).await;
-                }
-                DiscoverableMode::Temporary => {
-                    let _ = manager
-                        .set_discoverable(true, Some(config.discoverable_timeout_secs))
-                        .await;
-                }
-            }
+            let mut current_vis_mode = config.discoverable_mode;
+            apply_visibility_policy(&manager, current_vis_mode, config.discoverable_timeout_secs)
+                .await;
 
             let mut started_discovery = false;
             if config.auto_scan_on_open && manager.start_discovery().await.is_ok() {
@@ -620,7 +1777,7 @@ fn spawn_backend_worker(
                                 if started_discovery {
                                     let _ = manager.stop_discovery().await;
                                 }
-                                if config.discoverable_mode == DiscoverableMode::WhileOpen {
+                                if current_vis_mode == DiscoverableMode::WhileOpen {
                                     let _ = manager.set_discoverable(false, None).await;
                                 }
                                 let _ = unregister_agent(manager.connection()).await;
@@ -631,6 +1788,13 @@ fn spawn_backend_worker(
                                 if let Some(resp) = pending_agent.take() {
                                     deliver_pairing_reply(resp, reply);
                                 }
+                            }
+                            BackendCmd::ApplyVisibilityPolicy { mode, timeout_secs } => {
+                                current_vis_mode = mode;
+                                apply_visibility_policy(&manager, mode, timeout_secs).await;
+                            }
+                            BackendCmd::SelectAdapter(path) => {
+                                let _ = manager.select_initial_adapter(Some(&path)).await;
                             }
                             other => {
                                 handle_backend_cmd(
@@ -674,6 +1838,24 @@ fn spawn_backend_worker(
             }
         });
     });
+}
+
+async fn apply_visibility_policy(
+    manager: &BluetoothManager,
+    mode: DiscoverableMode,
+    timeout_secs: u32,
+) {
+    match mode {
+        DiscoverableMode::WhileOpen | DiscoverableMode::Always => {
+            let _ = manager.set_discoverable(true, Some(0)).await;
+        }
+        DiscoverableMode::Hidden => {
+            let _ = manager.set_discoverable(false, None).await;
+        }
+        DiscoverableMode::Temporary => {
+            let _ = manager.set_discoverable(true, Some(timeout_secs)).await;
+        }
+    }
 }
 
 enum PendingResponder {
@@ -828,6 +2010,7 @@ async fn handle_backend_cmd(
             };
             manager.set_discoverable(!is_disc, timeout).await
         }
+        BackendCmd::SetAdapterAlias(alias) => manager.set_adapter_alias(&alias).await,
         BackendCmd::Connect(path) => {
             if *started_discovery {
                 let _ = manager.stop_discovery().await;
@@ -837,6 +2020,9 @@ async fn handle_backend_cmd(
                 Ok(p) => {
                     let r = manager.connect_device(p).await;
                     let _ = ui_tx.send(AppMsg::SetBusy(false));
+                    if r.is_ok() {
+                        let _ = ui_tx.send(AppMsg::ConnectedSuccess);
+                    }
                     r
                 }
                 Err(e) => Err(zbus::Error::Variant(e)),
@@ -884,7 +2070,10 @@ async fn handle_backend_cmd(
             Ok(p) => manager.set_blocked(p, blocked).await,
             Err(e) => Err(zbus::Error::Variant(e)),
         },
-        BackendCmd::RespondPairing(_) | BackendCmd::Shutdown(_) => Ok(()),
+        BackendCmd::ApplyVisibilityPolicy { .. }
+        | BackendCmd::SelectAdapter(_)
+        | BackendCmd::RespondPairing(_)
+        | BackendCmd::Shutdown(_) => Ok(()),
     };
 
     if let Err(e) = res {

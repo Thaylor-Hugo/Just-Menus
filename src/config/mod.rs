@@ -115,7 +115,6 @@ impl AppConfig {
     }
 
     /// Salva a configuração atual em `~/.config/just-bluetooth-menu/config.toml`.
-    #[allow(dead_code)]
     pub fn save(&self) {
         let Some((dir, config_path, _)) = paths() else {
             return;
