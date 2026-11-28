@@ -244,6 +244,7 @@ impl SimpleComponent for BluetoothApp {
 
                             gtk::Button {
                                 add_css_class: "bt-icon-btn",
+                                set_valign: gtk::Align::Center,
                                 #[watch]
                                 set_tooltip_text: Some(i18n::t(model.config.language).visibility_tooltip),
                                 #[watch]
@@ -251,6 +252,8 @@ impl SimpleComponent for BluetoothApp {
                                 connect_clicked => AppMsg::ToggleVisibility,
 
                                 gtk::Image {
+                                    set_halign: gtk::Align::Center,
+                                    set_valign: gtk::Align::Center,
                                     #[watch]
                                     set_icon_name: Some(if adapter_discoverable(&model.snapshot) {
                                         "view-reveal-symbolic"
@@ -262,6 +265,7 @@ impl SimpleComponent for BluetoothApp {
 
                             gtk::Button {
                                 add_css_class: "bt-icon-btn",
+                                set_valign: gtk::Align::Center,
                                 #[watch]
                                 set_tooltip_text: Some(i18n::t(model.config.language).scan_tooltip),
                                 #[watch]
@@ -270,12 +274,18 @@ impl SimpleComponent for BluetoothApp {
 
                                 gtk::Box {
                                     set_orientation: gtk::Orientation::Horizontal,
+                                    set_halign: gtk::Align::Center,
+                                    set_valign: gtk::Align::Center,
                                     gtk::Image {
                                         set_icon_name: Some("view-refresh-symbolic"),
+                                        set_halign: gtk::Align::Center,
+                                        set_valign: gtk::Align::Center,
                                         #[watch]
                                         set_visible: !adapter_discovering(&model.snapshot),
                                     },
                                     gtk::Spinner {
+                                        set_halign: gtk::Align::Center,
+                                        set_valign: gtk::Align::Center,
                                         #[watch]
                                         set_visible: adapter_discovering(&model.snapshot),
                                         #[watch]
