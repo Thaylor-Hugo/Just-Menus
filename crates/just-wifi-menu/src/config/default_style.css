@@ -1,0 +1,157 @@
+/* Tema padrão do Just-Wifi-Menu (GTK4 CSS)
+ * Personalizável pela aba Personalização ou em ~/.config/just-wifi-menu/style.css
+ */
+
+@define-color menu_bg rgba(24, 24, 37, 0.96);
+@define-color menu_surface rgba(49, 50, 68, 0.72);
+@define-color menu_surface_hover rgba(69, 71, 90, 0.90);
+@define-color menu_connected rgba(137, 180, 250, 0.16);
+@define-color menu_border rgba(137, 180, 250, 0.32);
+@define-color menu_accent #89b4fa;
+@define-color menu_text #cdd6f4;
+@define-color menu_subtext #a6adc8;
+@define-color menu_danger #f38ba8;
+
+.wifi-menu-window {
+    background-color: transparent;
+    color: @menu_text;
+}
+
+.wifi-menu-shell {
+    background-color: @menu_bg;
+    border: 1px solid @menu_border;
+    border-radius: 14px;
+}
+
+.wifi-title {
+    font-size: 15px;
+    font-weight: 700;
+}
+
+.wifi-status {
+    font-size: 12px;
+    color: @menu_subtext;
+}
+
+.wifi-list {
+    background-color: transparent;
+}
+
+.wifi-list > row {
+    padding: 0;
+    margin-bottom: 6px;
+    background-color: transparent;
+}
+
+.wifi-list > row:hover {
+    background-color: transparent;
+}
+
+.wifi-row {
+    background-color: @menu_surface;
+    border-radius: 10px;
+    padding: 0;
+}
+
+.wifi-row:hover {
+    background-color: @menu_surface_hover;
+}
+
+.wifi-row-connected {
+    background-color: @menu_connected;
+    border: 1px solid @menu_border;
+}
+
+.wifi-ssid {
+    font-size: 13px;
+    font-weight: 600;
+}
+
+.wifi-subtitle {
+    font-size: 11px;
+    color: @menu_subtext;
+}
+
+.wifi-icon-btn {
+    min-width: 30px;
+    min-height: 30px;
+    padding: 4px;
+    border-radius: 8px;
+}
+
+.wifi-action-btn,
+.wifi-scan-btn,
+.wifi-connect-btn,
+.wifi-forget-btn {
+    min-height: 28px;
+    padding: 4px 10px;
+    font-size: 12px;
+    border-radius: 8px;
+}
+
+.wifi-forget-btn {
+    color: @menu_danger;
+}
+
+.wifi-password-box {
+    padding: 10px;
+    border-radius: 10px;
+    background-color: @menu_surface;
+    border: 1px solid @menu_border;
+}
+
+.wifi-connect-btn {
+    background-color: @menu_accent;
+    color: #11111b;
+    font-weight: 600;
+}
+
+.wifi-menu-popover contents {
+    background-color: @menu_bg;
+    border: 1px solid @menu_border;
+    border-radius: 12px;
+    padding: 6px;
+}
+
+.wifi-popover-btn {
+    border-radius: 8px;
+    padding: 6px 10px;
+    font-size: 13px;
+}
+
+.wifi-popover-btn:hover {
+    background-color: @menu_surface_hover;
+}
+
+.wifi-about-card {
+    padding: 12px;
+    border-radius: 12px;
+    background-color: @menu_surface;
+}
+
+.wifi-row-expand-btn {
+    padding: 8px 10px;
+    background: transparent;
+    border: none;
+    box-shadow: none;
+}
+
+.wifi-row-expand-btn:hover {
+    background: transparent;
+}
+
+.wifi-details-box {
+    padding: 8px 10px;
+    margin: 0 8px 8px 8px;
+    border-radius: 8px;
+    background-color: rgba(17, 17, 27, 0.42);
+}
+
+.wifi-signal-icon {
+    color: @menu_subtext;
+}
+
+.wifi-lock-icon {
+    color: @menu_subtext;
+    opacity: 0.75;
+}
