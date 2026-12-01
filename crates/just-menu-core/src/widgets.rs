@@ -1,7 +1,16 @@
 use std::path::Path;
 
+use gtk::gdk;
 use gtk::gio;
 use gtk::prelude::*;
+
+/// Converte um `gdk::RGBA` para hexadecimal `#rrggbb`.
+pub fn rgba_to_hex(rgba: &gdk::RGBA) -> String {
+    let r = (rgba.red().clamp(0.0, 1.0) * 255.0).round() as u8;
+    let g = (rgba.green().clamp(0.0, 1.0) * 255.0).round() as u8;
+    let b = (rgba.blue().clamp(0.0, 1.0) * 255.0).round() as u8;
+    format!("#{r:02x}{g:02x}{b:02x}")
+}
 
 /// Impede que rolar o mouse sobre um `gtk::SpinButton` altere o valor sem foco explícito.
 pub fn disable_scroll_until_focused(spin: &gtk::SpinButton) {
