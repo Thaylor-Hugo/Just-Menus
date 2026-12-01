@@ -77,8 +77,9 @@ fn main() -> zbus::Result<()> {
 
 fn launch_gui(args: GuiArgs) {
     // Garante backend Wayland quando WAYLAND_DISPLAY estiver ativo (ex: terminais/IDEs com GDK_BACKEND=x11)
-    // para que o gtk4-layer-shell funcione no Hyprland. Chamado antes de iniciar threads/GTK.
+    // para que o gtk4-layer-shell funcione no Hyprland.
     if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        // SAFETY: chamado na main thread antes de iniciar threads ou inicializar o GTK.
         unsafe {
             std::env::set_var("GDK_BACKEND", "wayland");
         }

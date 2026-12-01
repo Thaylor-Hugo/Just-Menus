@@ -53,6 +53,7 @@ pub struct SavedNetworkInfo {
 }
 
 /// Centraliza operações de Wi-Fi sobre uma interface específica do NetworkManager.
+#[derive(Clone)]
 pub struct WifiManager {
     connection: Connection,
     pub device_path: OwnedObjectPath,

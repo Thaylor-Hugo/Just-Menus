@@ -7,7 +7,7 @@ use std::rc::Rc;
 use futures::StreamExt;
 use just_menu_core::i18n::ThemePreset;
 use just_menu_core::layer_shell::{apply_layer_anchor, configure_layer_shell, setup_close_handlers};
-use just_menu_core::widgets::{disable_scroll_until_focused, open_uri_safe};
+use just_menu_core::widgets::{disable_scroll_until_focused, open_uri_safe, rgba_to_hex};
 use relm4::factory::FactoryVecDeque;
 use relm4::gtk;
 use relm4::gtk::gdk;
@@ -2035,10 +2035,12 @@ async fn handle_backend_cmd(
 ) {
     match cmd {
         BackendCmd::Scan => {
-            if let Err(e) = manager.request_scan().await {
-                sender.input(AppMsg::BackendError(format!("Scan: {e}")));
-            }
-            sender.input(AppMsg::ScanFinished);
+            spawn_wifi_op(manager, sender, |mgr, tx| async move {
+                if let Err(e) = mgr.request_scan().await {
+                    tx.input(AppMsg::BackendError(format!("Scan: {e}")));
+                }
+                tx.input(AppMsg::ScanFinished);
+            });
         }
         BackendCmd::ToggleWifi(enabled) => {
             if let Err(e) = manager.set_wireless_enabled(enabled).await {
@@ -2046,13 +2048,16 @@ async fn handle_backend_cmd(
             }
         }
         BackendCmd::Connect { network, password } => {
-            let ssid = network.ssid.clone();
-            match manager.connect(&network, password.as_deref()).await {
-                Ok(()) => sender.input(AppMsg::BackendStatus(format!(
-                    "Conexão solicitada para \"{ssid}\""
-                ))),
-                Err(e) => sender.input(AppMsg::BackendError(format!("Conectar: {e}"))),
-            }
+            spawn_wifi_op(manager, sender, move |mgr, tx| async move {
+                let ssid = network.ssid.clone();
+                match mgr.connect(&network, password.as_deref()).await {
+                    Ok(()) => tx.input(AppMsg::BackendStatus(format!(
+                        "Conexão solicitada para \"{ssid}\""
+                    ))),
+                    Err(e) => tx.input(AppMsg::BackendError(format!("Conectar: {e}"))),
+                }
+                emit_snapshot(&mgr, &tx).await;
+            });
         }
         BackendCmd::ConnectHidden {
             ssid,
@@ -2060,34 +2065,43 @@ async fn handle_backend_cmd(
             password,
             hidden,
         } => {
-            match manager
-                .connect_hidden(&ssid, security, password.as_deref(), hidden)
-                .await
-            {
-                Ok(()) => sender.input(AppMsg::BackendStatus(format!(
-                    "Conexão solicitada para \"{ssid}\""
-                ))),
-                Err(e) => sender.input(AppMsg::BackendError(format!("Rede oculta: {e}"))),
-            }
+            spawn_wifi_op(manager, sender, move |mgr, tx| async move {
+                match mgr
+                    .connect_hidden(&ssid, security, password.as_deref(), hidden)
+                    .await
+                {
+                    Ok(()) => tx.input(AppMsg::BackendStatus(format!(
+                        "Conexão solicitada para \"{ssid}\""
+                    ))),
+                    Err(e) => tx.input(AppMsg::BackendError(format!("Rede oculta: {e}"))),
+                }
+                emit_snapshot(&mgr, &tx).await;
+            });
         }
         BackendCmd::Disconnect => {
-            if let Err(e) = manager.disconnect().await {
-                sender.input(AppMsg::BackendError(format!("Desconectar: {e}")));
-            }
+            spawn_wifi_op(manager, sender, |mgr, tx| async move {
+                if let Err(e) = mgr.disconnect().await {
+                    tx.input(AppMsg::BackendError(format!("Desconectar: {e}")));
+                }
+                emit_snapshot(&mgr, &tx).await;
+            });
         }
         BackendCmd::Forget(ssid) => {
-            match manager.forget_network(&ssid).await {
-                Ok(true) => {
-                    sender.input(AppMsg::BackendStatus(format!("Perfil \"{ssid}\" removido")));
-                    if let Ok(saved) = manager.list_saved_networks().await {
-                        sender.input(AppMsg::SavedNetworksLoaded(saved));
+            spawn_wifi_op(manager, sender, move |mgr, tx| async move {
+                match mgr.forget_network(&ssid).await {
+                    Ok(true) => {
+                        tx.input(AppMsg::BackendStatus(format!("Perfil \"{ssid}\" removido")));
+                        if let Ok(saved) = mgr.list_saved_networks().await {
+                            tx.input(AppMsg::SavedNetworksLoaded(saved));
+                        }
                     }
+                    Ok(false) => tx.input(AppMsg::BackendStatus(format!(
+                        "Perfil \"{ssid}\" não encontrado"
+                    ))),
+                    Err(e) => tx.input(AppMsg::BackendError(format!("Esquecer: {e}"))),
                 }
-                Ok(false) => sender.input(AppMsg::BackendStatus(format!(
-                    "Perfil \"{ssid}\" não encontrado"
-                ))),
-                Err(e) => sender.input(AppMsg::BackendError(format!("Esquecer: {e}"))),
-            }
+                emit_snapshot(&mgr, &tx).await;
+            });
         }
         BackendCmd::ListSaved => match manager.list_saved_networks().await {
             Ok(list) => sender.input(AppMsg::SavedNetworksLoaded(list)),
@@ -2186,11 +2200,16 @@ fn config_dir_display() -> String {
         .unwrap_or_else(|| "~/.config/just-wifi-menu".to_string())
 }
 
-fn rgba_to_hex(rgba: &gdk::RGBA) -> String {
-    let r = (rgba.red().clamp(0.0, 1.0) * 255.0).round() as u8;
-    let g = (rgba.green().clamp(0.0, 1.0) * 255.0).round() as u8;
-    let b = (rgba.blue().clamp(0.0, 1.0) * 255.0).round() as u8;
-    format!("#{r:02x}{g:02x}{b:02x}")
+fn spawn_wifi_op<F, Fut>(manager: &WifiManager, sender: &ComponentSender<WifiApp>, op: F)
+where
+    F: FnOnce(WifiManager, ComponentSender<WifiApp>) -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = ()> + Send,
+{
+    let mgr = manager.clone();
+    let tx = sender.clone();
+    tokio::spawn(async move {
+        op(mgr, tx).await;
+    });
 }
 
 pub fn run_gui(config: AppConfig) {
