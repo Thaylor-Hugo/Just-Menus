@@ -1,19 +1,25 @@
 [package]
 name = "Just-Bluetooth-Menu"
 version = "0.1.0"
-edition = "2024"
+edition.workspace = true
+license.workspace = true
 description = "Menu Bluetooth customizável para Hyprland/Wayland em Rust, GTK4, Relm4 e zbus"
 repository = "https://github.com/Thaylor-Hugo/Just-Bluetooth-Menu"
 
+[[bin]]
+name = "just-bluetooth-menu"
+path = "src/main.rs"
+
 [dependencies]
-clap = { version = "4", features = ["derive"] }
-gtk = { version = "0.10.1", package = "gtk4", features = ["v4_20"] }
-gtk4-layer-shell = "0.7"
-relm4 = "0.10"
-serde = { version = "1", features = ["derive"] }
-toml = "0.8"
-tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-zbus = { version = "4.0", features = ["blocking"] }
-tokio = { version = "1", features = ["full"] }
-futures = "0.3"
+just-menu-core.workspace = true
+clap.workspace = true
+gtk.workspace = true
+gtk4-layer-shell.workspace = true
+relm4.workspace = true
+serde.workspace = true
+toml.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+zbus.workspace = true
+tokio.workspace = true
+futures.workspace = true

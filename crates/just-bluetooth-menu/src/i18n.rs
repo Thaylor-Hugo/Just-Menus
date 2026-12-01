@@ -1,12 +1,4 @@
-use serde::{Deserialize, Serialize};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Language {
-    #[default]
-    Pt,
-    En,
-}
+pub use just_menu_core::i18n::Language;
 
 pub struct Strings {
     pub app_title: &'static str,

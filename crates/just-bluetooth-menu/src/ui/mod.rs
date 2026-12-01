@@ -8,7 +8,9 @@ use std::thread;
 use std::time::Duration;
 
 use futures::StreamExt;
-use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
+use just_menu_core::i18n::ThemePreset;
+use just_menu_core::layer_shell::{apply_layer_anchor, configure_layer_shell, setup_close_handlers};
+use just_menu_core::widgets::{disable_scroll_until_focused, open_file_safe, open_uri_safe};
 use relm4::factory::FactoryVecDeque;
 use relm4::gtk;
 use relm4::gtk::gdk;
@@ -46,14 +48,6 @@ impl ActivePage {
             Self::About => "about",
         }
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ThemePreset {
-    Catppuccin,
-    TokyoNight,
-    Nord,
-    Gruvbox,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -166,6 +160,7 @@ pub enum AppMsg {
     OpenConfigFile,
     OpenStyleFile,
     ReloadCss,
+    SaveGlobalConfig,
     EscapePressed,
     CloseRequested,
 }
@@ -1221,8 +1216,19 @@ impl SimpleComponent for BluetoothApp {
                                     gtk::Button {
                                         #[watch]
                                         set_label: i18n::t(model.config.language).reload_css,
-                                        add_css_class: "bt-connect-btn",
+                                        add_css_class: "bt-action-btn",
                                         connect_clicked => AppMsg::ReloadCss,
+                                    },
+
+                                    gtk::Button {
+                                        #[watch]
+                                        set_label: if model.config.language == Language::Pt {
+                                            "Aplicar estilo/layout a todos os menus (just-menus)"
+                                        } else {
+                                            "Apply style/layout to all menus (just-menus)"
+                                        },
+                                        add_css_class: "bt-connect-btn",
+                                        connect_clicked => AppMsg::SaveGlobalConfig,
                                     },
                                 },
                             },
@@ -1296,12 +1302,7 @@ impl SimpleComponent for BluetoothApp {
                                 #[watch]
                                 set_label: i18n::t(model.config.language).about_github,
                                 connect_activate_link => |_| {
-                                    if let Err(e) = std::process::Command::new("xdg-open")
-                                        .arg(REPO_URL)
-                                        .spawn()
-                                    {
-                                        tracing::warn!("Falha ao abrir link com xdg-open: {e}");
-                                    }
+                                    open_uri_safe(REPO_URL);
                                     gtk::glib::Propagation::Stop
                                 },
                             },
@@ -1318,7 +1319,7 @@ impl SimpleComponent for BluetoothApp {
         sender: ComponentSender<Self>,
     ) -> ComponentParts<Self> {
         config::apply_css(&config);
-        configure_layer_shell(&root, &config);
+        configure_layer_shell(&root, &config.core, "just-bluetooth-menu");
 
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
         spawn_backend_worker(config.clone(), cmd_rx, sender.input_sender().clone());
@@ -1330,17 +1331,6 @@ impl SimpleComponent for BluetoothApp {
         let paired_factory = FactoryVecDeque::builder()
             .launch(gtk::ListBox::default())
             .forward(sender.input_sender(), AppMsg::PairedRow);
-
-        let key_controller = gtk::EventControllerKey::new();
-        let key_sender = sender.input_sender().clone();
-        key_controller.connect_key_pressed(move |_, key, _, _| {
-            if key == gdk::Key::Escape {
-                let _ = key_sender.send(AppMsg::EscapePressed);
-                return gtk::glib::Propagation::Stop;
-            }
-            gtk::glib::Propagation::Proceed
-        });
-        root.add_controller(key_controller);
 
         let close_sender = sender.input_sender().clone();
         root.connect_close_request(move |_| {
@@ -1387,31 +1377,15 @@ impl SimpleComponent for BluetoothApp {
         let color_chooser = &model.color_chooser;
         let widgets = view_output!();
 
-        let was_active = Cell::new(false);
-        let popover_ref = widgets.menu_popover.clone();
-        let flag_focus = Rc::clone(&close_on_focus_loss_flag);
-        root.connect_is_active_notify(move |win| {
-            if win.is_active() {
-                was_active.set(true);
-            } else if flag_focus.get() && was_active.get() && !popover_ref.is_visible() {
-                win.close();
-            }
-        });
-
-        let win_weak = root.downgrade();
-        let flag_popover = Rc::clone(&close_on_focus_loss_flag);
-        widgets.menu_popover.connect_closed(move |_| {
-            let win_weak = win_weak.clone();
-            let flag = Rc::clone(&flag_popover);
-            gtk::glib::idle_add_local_once(move || {
-                if flag.get()
-                    && let Some(win) = win_weak.upgrade()
-                    && !win.is_active()
-                {
-                    win.close();
-                }
-            });
-        });
+        let esc_sender = sender.clone();
+        setup_close_handlers(
+            &root,
+            &widgets.menu_popover,
+            &close_on_focus_loss_flag,
+            move || {
+                esc_sender.input(AppMsg::EscapePressed);
+            },
+        );
 
         ComponentParts { model, widgets }
     }
@@ -1614,16 +1588,8 @@ impl SimpleComponent for BluetoothApp {
                 self.sync_row_language();
             }
             AppMsg::ApplyThemePreset(preset) => {
-                let (primary, secondary, bg, text) = match preset {
-                    ThemePreset::Catppuccin => ("#89b4fa", "#313244", "#181825", "#cdd6f4"),
-                    ThemePreset::TokyoNight => ("#7aa2f7", "#24283b", "#1a1b26", "#c0caf5"),
-                    ThemePreset::Nord => ("#88c0d0", "#3b4252", "#2e3440", "#eceff4"),
-                    ThemePreset::Gruvbox => ("#fabd2f", "#3c3836", "#282828", "#ebdbb2"),
-                };
-                self.config.primary_color = primary.to_string();
-                self.config.secondary_color = secondary.to_string();
-                self.config.bg_color = bg.to_string();
-                self.config.text_color = text.to_string();
+                let (primary, secondary, _, _) = preset.colors();
+                self.config.core.apply_preset(preset);
                 self.primary_color_buffer.set_text(primary);
                 self.secondary_color_buffer.set_text(secondary);
                 self.config.save();
@@ -1730,18 +1696,26 @@ impl SimpleComponent for BluetoothApp {
             }
             AppMsg::OpenConfigFile => {
                 if let Some((_, cfg_path, _)) = config::paths() {
-                    open_file_in_system(&cfg_path);
+                    open_file_safe(&cfg_path);
                 }
             }
             AppMsg::OpenStyleFile => {
                 if let Some((_, _, style_path)) = config::paths() {
-                    open_file_in_system(&style_path);
+                    open_file_safe(&style_path);
                 }
             }
             AppMsg::ReloadCss => {
                 config::apply_css(&self.config);
                 self.settings_feedback =
                     Some(i18n::t(self.config.language).css_reloaded.to_string());
+            }
+            AppMsg::SaveGlobalConfig => {
+                self.config.save_global();
+                self.settings_feedback = Some(if self.config.language == Language::Pt {
+                    "Configuração salva no ecossistema (just-menus)!".to_string()
+                } else {
+                    "Saved to ecosystem config (just-menus)!".to_string()
+                });
             }
             AppMsg::EscapePressed => {
                 if self.active_page != ActivePage::Main {
@@ -1765,7 +1739,7 @@ impl SimpleComponent for BluetoothApp {
             widgets.power_switch.set_active(powered);
         }
 
-        apply_layer_anchor(&widgets.main_window, &self.config);
+        apply_layer_anchor(&widgets.main_window, &self.config.core);
     }
 }
 
@@ -1872,44 +1846,6 @@ impl BluetoothApp {
             let _ = done_rx.recv_timeout(Duration::from_millis(500));
         }
     }
-}
-
-fn open_file_in_system(path: &std::path::Path) {
-    let file = gio::File::for_path(path);
-    let launcher = gtk::FileLauncher::new(Some(&file));
-    launcher.launch(None::<&gtk::Window>, None::<&gio::Cancellable>, |_| {});
-}
-
-fn disable_scroll_until_focused(spin: &gtk::SpinButton) {
-    let controllers = spin.observe_controllers();
-    let mut scroll_controllers = Vec::new();
-    for i in 0..controllers.n_items() {
-        if let Some(obj) = controllers.item(i)
-            && let Ok(scroll_ctrl) = obj.downcast::<gtk::EventControllerScroll>()
-        {
-            scroll_ctrl.set_propagation_phase(gtk::PropagationPhase::None);
-            scroll_controllers.push(scroll_ctrl);
-        }
-    }
-
-    if scroll_controllers.is_empty() {
-        return;
-    }
-
-    let focus_ctrl = gtk::EventControllerFocus::new();
-    let enter_ctrls = scroll_controllers.clone();
-    focus_ctrl.connect_enter(move |_| {
-        for c in &enter_ctrls {
-            c.set_propagation_phase(gtk::PropagationPhase::Bubble);
-        }
-    });
-    let leave_ctrls = scroll_controllers;
-    focus_ctrl.connect_leave(move |_| {
-        for c in &leave_ctrls {
-            c.set_propagation_phase(gtk::PropagationPhase::None);
-        }
-    });
-    spin.add_controller(focus_ctrl);
 }
 
 fn spawn_backend_worker(
@@ -2517,37 +2453,6 @@ fn confirm_btn_label(prompt: Option<&PairingPrompt>, lang: Language) -> &'static
         Some(PairingPrompt::Authorize { .. }) => s.authorize,
         _ => s.confirm,
     }
-}
-
-pub fn apply_layer_anchor(window: &gtk::Window, config: &AppConfig) {
-    let anchor = config.anchor.as_str();
-    let top = anchor.contains("top");
-    let bottom = anchor.contains("bottom");
-    let left = anchor.contains("left");
-    let right = anchor.contains("right");
-
-    window.set_anchor(Edge::Top, top);
-    window.set_anchor(Edge::Bottom, bottom);
-    window.set_anchor(Edge::Left, left);
-    window.set_anchor(Edge::Right, right);
-
-    window.set_margin(Edge::Top, config.margin_top);
-    window.set_margin(Edge::Right, config.margin_right);
-    window.set_margin(Edge::Bottom, config.margin_bottom);
-    window.set_margin(Edge::Left, config.margin_left);
-}
-
-fn configure_layer_shell(window: &gtk::Window, config: &AppConfig) {
-    if !gtk4_layer_shell::is_supported() {
-        tracing::warn!("gtk4-layer-shell não suportado neste compositor; abrindo como janela padrão");
-        return;
-    }
-
-    window.init_layer_shell();
-    window.set_layer(Layer::Overlay);
-    window.set_keyboard_mode(KeyboardMode::OnDemand);
-    window.set_namespace(Some("just-bluetooth-menu"));
-    apply_layer_anchor(window, config);
 }
 
 pub fn run_gui(config: AppConfig) {
