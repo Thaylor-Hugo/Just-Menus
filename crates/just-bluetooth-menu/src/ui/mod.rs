@@ -10,7 +10,9 @@ use std::time::Duration;
 use futures::StreamExt;
 use just_menu_core::i18n::ThemePreset;
 use just_menu_core::layer_shell::{apply_layer_anchor, configure_layer_shell, setup_close_handlers};
-use just_menu_core::widgets::{disable_scroll_until_focused, open_file_safe, open_uri_safe};
+use just_menu_core::widgets::{
+    disable_scroll_until_focused, open_file_safe, open_uri_safe, rgba_to_hex,
+};
 use relm4::factory::FactoryVecDeque;
 use relm4::gtk;
 use relm4::gtk::gdk;
@@ -161,6 +163,8 @@ pub enum AppMsg {
     OpenStyleFile,
     ReloadCss,
     SaveGlobalConfig,
+    ClearTransientStatus,
+    ClearSettingsFeedback,
     EscapePressed,
     CloseRequested,
 }
@@ -607,16 +611,10 @@ impl SimpleComponent for BluetoothApp {
                                             add_css_class: "bt-subtitle",
                                         },
 
-                                        gtk::Button {
-                                            #[watch]
-                                            set_label: model
-                                                .snapshot
-                                                .adapters
-                                                .first()
-                                                .map(|a| a.alias.as_str())
-                                                .unwrap_or("hci0"),
-                                            add_css_class: "bt-action-btn",
-                                            connect_clicked => AppMsg::SelectAdapter("hci0".to_string()),
+                                        #[name = "adapter_buttons_box"]
+                                        gtk::Box {
+                                            set_orientation: gtk::Orientation::Horizontal,
+                                            set_spacing: 6,
                                         },
                                     },
 
@@ -1390,7 +1388,7 @@ impl SimpleComponent for BluetoothApp {
         ComponentParts { model, widgets }
     }
 
-    fn update(&mut self, msg: Self::Input, _sender: ComponentSender<Self>) {
+    fn update(&mut self, msg: Self::Input, sender: ComponentSender<Self>) {
         match msg {
             AppMsg::Navigate(page) => {
                 self.active_page = page;
@@ -1482,6 +1480,7 @@ impl SimpleComponent for BluetoothApp {
                 }
                 DeviceRowOutput::CopiedFeedback(msg) => {
                     self.status_message = Some(msg);
+                    schedule_clear_status(&sender);
                 }
             },
             AppMsg::PairedRow(output) => match output {
@@ -1508,6 +1507,7 @@ impl SimpleComponent for BluetoothApp {
                 }
                 PairedRowOutput::CopiedFeedback(msg) => {
                     self.status_message = Some(msg);
+                    schedule_clear_status(&sender);
                 }
             },
             AppMsg::PairingConfirm(ok) => {
@@ -1627,13 +1627,7 @@ impl SimpleComponent for BluetoothApp {
             }
             AppMsg::ColorPickerChanged => {
                 if let Some(target) = self.active_color_target {
-                    let rgba = self.color_chooser.rgba();
-                    let hex = format!(
-                        "#{:02x}{:02x}{:02x}",
-                        (rgba.red() * 255.0).round() as u8,
-                        (rgba.green() * 255.0).round() as u8,
-                        (rgba.blue() * 255.0).round() as u8,
-                    );
+                    let hex = rgba_to_hex(&self.color_chooser.rgba());
                     match target {
                         ColorTarget::Primary => {
                             self.config.primary_color = hex.clone();
@@ -1708,6 +1702,7 @@ impl SimpleComponent for BluetoothApp {
                 config::apply_css(&self.config);
                 self.settings_feedback =
                     Some(i18n::t(self.config.language).css_reloaded.to_string());
+                schedule_clear_settings_feedback(&sender);
             }
             AppMsg::SaveGlobalConfig => {
                 self.config.save_global();
@@ -1716,6 +1711,13 @@ impl SimpleComponent for BluetoothApp {
                 } else {
                     "Saved to ecosystem config (just-menus)!".to_string()
                 });
+                schedule_clear_settings_feedback(&sender);
+            }
+            AppMsg::ClearTransientStatus => {
+                self.status_message = None;
+            }
+            AppMsg::ClearSettingsFeedback => {
+                self.settings_feedback = None;
             }
             AppMsg::EscapePressed => {
                 if self.active_page != ActivePage::Main {
@@ -1733,10 +1735,31 @@ impl SimpleComponent for BluetoothApp {
         }
     }
 
-    fn post_view(&self, widgets: &mut Self::Widgets, _sender: ComponentSender<Self>) {
+    fn post_view(&self, widgets: &mut Self::Widgets, sender: ComponentSender<Self>) {
         let powered = adapter_powered(&self.snapshot);
         if widgets.power_switch.is_active() != powered {
             widgets.power_switch.set_active(powered);
+        }
+
+        if self.snapshot.adapters.len() > 1 {
+            while let Some(child) = widgets.adapter_buttons_box.first_child() {
+                widgets.adapter_buttons_box.remove(&child);
+            }
+            let active_path = self
+                .snapshot
+                .active_adapter
+                .as_ref()
+                .map(|a| a.path.as_str());
+            for adapter in &self.snapshot.adapters {
+                let btn = gtk::ToggleButton::with_label(&adapter.alias);
+                btn.set_active(active_path == Some(adapter.path.as_str()));
+                let path = adapter.path.as_str().to_string();
+                let sender_clone = sender.clone();
+                btn.connect_clicked(move |_| {
+                    sender_clone.input(AppMsg::SelectAdapter(path.clone()));
+                });
+                widgets.adapter_buttons_box.append(&btn);
+            }
         }
 
         apply_layer_anchor(&widgets.main_window, &self.config.core);
@@ -1797,6 +1820,7 @@ impl BluetoothApp {
                     device: dev.clone(),
                     lang: self.config.language,
                     expanded,
+                    busy: self.busy,
                 });
             }
         }
@@ -1826,6 +1850,9 @@ impl BluetoothApp {
     fn sync_row_busy(&self) {
         for i in 0..self.devices_factory.len() {
             self.devices_factory.send(i, DeviceRowMsg::SetBusy(self.busy));
+        }
+        for i in 0..self.paired_factory.len() {
+            self.paired_factory.send(i, PairedRowMsg::SetBusy(self.busy));
         }
     }
 
@@ -2459,4 +2486,45 @@ pub fn run_gui(config: AppConfig) {
     let app = RelmApp::new("com.github.thaylorhugo.JustBluetoothMenu");
     app.with_args(vec!["just-bluetooth-menu".to_string()])
         .run::<BluetoothApp>(config);
+}
+
+fn schedule_clear_status(sender: &ComponentSender<BluetoothApp>) {
+    let tx = sender.input_sender().clone();
+    gtk::glib::timeout_add_seconds_local_once(3, move || {
+        let _ = tx.send(AppMsg::ClearTransientStatus);
+    });
+}
+
+fn schedule_clear_settings_feedback(sender: &ComponentSender<BluetoothApp>) {
+    let tx = sender.input_sender().clone();
+    gtk::glib::timeout_add_seconds_local_once(3, move || {
+        let _ = tx.send(AppMsg::ClearSettingsFeedback);
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn friendly_service_name_maps_common_uuids() {
+        assert_eq!(
+            friendly_service_name("0000110b-0000-1000-8000-00805f9b34fb"),
+            "Áudio Bluetooth (A2DP)"
+        );
+        assert_eq!(
+            friendly_service_name("0000111e-0000-1000-8000-00805f9b34fb"),
+            "Chamadas / Viva-voz (HFP)"
+        );
+        assert_eq!(
+            friendly_service_name("0000112f-0000-1000-8000-00805f9b34fb"),
+            "Agenda telefônica (PBAP)"
+        );
+    }
+
+    #[test]
+    fn friendly_bluez_error_formats_known_errors() {
+        let err = zbus::Error::Failure("br-connection-page-timeout".to_string());
+        assert!(friendly_bluez_error(&err).contains("Tempo esgotado"));
+    }
 }

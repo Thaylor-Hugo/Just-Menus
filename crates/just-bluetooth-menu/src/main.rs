@@ -132,6 +132,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 fn launch_gui(args: GuiArgs, adapter: Option<String>) {
     if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        // SAFETY: chamado na main thread antes de iniciar qualquer thread do tokio ou GTK.
         unsafe {
             std::env::set_var("GDK_BACKEND", "wayland");
         }
@@ -506,11 +507,6 @@ async fn print_waybar_json(manager: &BluetoothManager) {
         }
     };
 
-    let json_escape = |s: &str| {
-        s.replace('\\', "\\\\")
-            .replace('"', "\\\"")
-            .replace('\n', "\\n")
-    };
     println!(
         "{{\"text\":\"{}\",\"tooltip\":\"{}\",\"class\":\"{}\"}}",
         json_escape(&text),
@@ -518,6 +514,35 @@ async fn print_waybar_json(manager: &BluetoothManager) {
         class
     );
     let _ = io::stdout().flush();
+}
+
+fn json_escape(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                use std::fmt::Write;
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::json_escape;
+
+    #[test]
+    fn json_escape_handles_quotes_newlines_and_control_chars() {
+        assert_eq!(json_escape("Fone \"Pro\"\n\r\t\x07"), "Fone \\\"Pro\\\"\\n\\r\\t\\u0007");
+    }
 }
 
 async fn watch_events(manager: &BluetoothManager) -> Result<(), Box<dyn std::error::Error>> {

@@ -12,6 +12,7 @@ pub struct PairedRowInit {
     pub device: BluetoothDevice,
     pub lang: Language,
     pub expanded: bool,
+    pub busy: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -19,6 +20,7 @@ pub struct PairedRow {
     pub device: BluetoothDevice,
     pub lang: Language,
     pub expanded: bool,
+    pub busy: bool,
     pub renaming: bool,
     pub rename_buffer: gtk::EntryBuffer,
 }
@@ -28,6 +30,7 @@ pub enum PairedRowMsg {
     ToggleExpandClicked,
     SetExpanded(bool),
     SetLanguage(Language),
+    SetBusy(bool),
     CopyMacClicked,
     StartRename,
     CancelRename,
@@ -245,6 +248,8 @@ impl FactoryComponent for PairedRow {
                             } else {
                                 &["bt-connect-btn"]
                             },
+                            #[watch]
+                            set_sensitive: !self.busy,
                             connect_clicked => PairedRowMsg::ConnectOrDisconnect,
                         },
 
@@ -265,6 +270,8 @@ impl FactoryComponent for PairedRow {
                             #[watch]
                             set_label: i18n::t(self.lang).forget,
                             add_css_class: "bt-forget-btn",
+                            #[watch]
+                            set_sensitive: !self.busy,
                             connect_clicked => PairedRowMsg::ForgetClicked,
                         },
                     },
@@ -279,6 +286,7 @@ impl FactoryComponent for PairedRow {
             device: init.device,
             lang: init.lang,
             expanded: init.expanded,
+            busy: init.busy,
             renaming: false,
             rename_buffer,
         }
@@ -299,6 +307,9 @@ impl FactoryComponent for PairedRow {
             }
             PairedRowMsg::SetLanguage(lang) => {
                 self.lang = lang;
+            }
+            PairedRowMsg::SetBusy(busy) => {
+                self.busy = busy;
             }
             PairedRowMsg::CopyMacClicked => {
                 if let Some(display) = gdk::Display::default() {

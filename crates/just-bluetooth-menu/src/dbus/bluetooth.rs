@@ -424,4 +424,15 @@ mod tests {
         let names: Vec<&str> = list.iter().map(|d| d.alias.as_str()).collect();
         assert_eq!(names, vec!["Headset", "PairedOffline", "Strong", "Weak"]);
     }
+
+    #[test]
+    fn find_device_path_matches_address_and_alias_case_insensitively() {
+        let mut dev = make_device("My Headphones", false, true, None);
+        dev.address = "AA:BB:CC:DD:EE:FF".to_string();
+        let list = [dev];
+
+        assert!(find_device_path(&list, "aa:bb:cc:dd:ee:ff").is_some());
+        assert!(find_device_path(&list, "my headphones").is_some());
+        assert!(find_device_path(&list, "unknown").is_none());
+    }
 }
