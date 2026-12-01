@@ -1,0 +1,35 @@
+# Maintainer: thaylor
+pkgbase=just-menus
+pkgname=('just-wifi-menu' 'just-bluetooth-menu' 'just-menus')
+pkgver=1.0.0
+pkgrel=1
+arch=('x86_64')
+license=('MIT')
+makedepends=('cargo')
+source=()
+
+build() {
+    cd "$startdir/.."
+    export RUSTUP_TOOLCHAIN=stable
+    export CARGO_TARGET_DIR=target
+    cargo build --release --locked --workspace
+}
+
+package_just-wifi-menu() {
+    pkgdesc="Menu Wi-Fi customizável em GTK4 + Relm4 + zbus para Wayland/Hyprland"
+    depends=('gtk4' 'gtk4-layer-shell' 'networkmanager')
+    cd "$startdir/.."
+    install -Dm755 "target/release/just-wifi-menu" "$pkgdir/usr/bin/just-wifi-menu"
+}
+
+package_just-bluetooth-menu() {
+    pkgdesc="Menu Bluetooth customizável em GTK4 + Relm4 + zbus para Wayland/Hyprland"
+    depends=('gtk4' 'gtk4-layer-shell' 'bluez' 'bluez-utils')
+    cd "$startdir/.."
+    install -Dm755 "target/release/just-bluetooth-menu" "$pkgdir/usr/bin/just-bluetooth-menu"
+}
+
+package_just-menus() {
+    pkgdesc="Meta-pacote para todo o ecossistema Just-*-Menu"
+    depends=('just-wifi-menu' 'just-bluetooth-menu')
+}
