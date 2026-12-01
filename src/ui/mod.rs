@@ -1257,31 +1257,37 @@ impl SimpleComponent for BluetoothApp {
 
                         gtk::Box {
                             set_orientation: gtk::Orientation::Vertical,
-                            set_spacing: 8,
+                            set_spacing: 10,
+                            set_halign: gtk::Align::Center,
+                            set_valign: gtk::Align::Center,
+                            set_vexpand: true,
                             add_css_class: "bt-about-card",
+
+                            gtk::Image {
+                                set_icon_name: Some("bluetooth-symbolic"),
+                                set_pixel_size: 48,
+                            },
 
                             gtk::Label {
                                 set_label: env!("CARGO_PKG_NAME"),
-                                set_halign: gtk::Align::Start,
                                 add_css_class: "bt-title",
                             },
 
                             gtk::Label {
                                 set_label: concat!("v", env!("CARGO_PKG_VERSION")),
-                                set_halign: gtk::Align::Start,
                                 add_css_class: "bt-subtitle",
                             },
 
                             gtk::Label {
                                 #[watch]
                                 set_label: i18n::t(model.config.language).about_description,
-                                set_halign: gtk::Align::Start,
                                 set_wrap: true,
+                                set_justify: gtk::Justification::Center,
+                                add_css_class: "bt-status",
                             },
 
                             gtk::Label {
-                                set_label: "Rust • GTK4 • Relm4 • gtk4-layer-shell • zbus",
-                                set_halign: gtk::Align::Start,
+                                set_label: "Rust • GTK4 • Relm4 • zbus • Hyprland",
                                 add_css_class: "bt-subtitle",
                             },
 
@@ -1289,7 +1295,15 @@ impl SimpleComponent for BluetoothApp {
                                 set_uri: REPO_URL,
                                 #[watch]
                                 set_label: i18n::t(model.config.language).about_github,
-                                set_halign: gtk::Align::Start,
+                                connect_activate_link => |_| {
+                                    if let Err(e) = std::process::Command::new("xdg-open")
+                                        .arg(REPO_URL)
+                                        .spawn()
+                                    {
+                                        tracing::warn!("Falha ao abrir link com xdg-open: {e}");
+                                    }
+                                    gtk::glib::Propagation::Stop
+                                },
                             },
                         },
                     },
