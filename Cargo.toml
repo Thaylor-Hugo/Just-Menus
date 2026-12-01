@@ -1,0 +1,25 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/just-menu-core",
+    "crates/just-wifi-menu",
+    "crates/just-bluetooth-menu",
+]
+
+[workspace.package]
+edition = "2024"
+license = "MIT"
+
+[workspace.dependencies]
+clap = { version = "4", features = ["derive"] }
+gtk = { version = "0.10.1", package = "gtk4", features = ["v4_20"] }
+gtk4-layer-shell = "0.7"
+relm4 = "=0.10.0"
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+zbus = "4.0"
+tokio = { version = "1", features = ["full"] }
+futures = "0.3"
+just-menu-core = { path = "crates/just-menu-core" }

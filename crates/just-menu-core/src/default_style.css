@@ -1,0 +1,223 @@
+/* Tema padrão compartilhado do ecossistema Just-*-Menu (GTK4 CSS)
+ * Customização global: ~/.config/just-menus/style.css
+ * Customização local:  ~/.config/just-<dominio>-menu/style.css
+ */
+
+@define-color menu_bg rgba(24, 24, 37, 0.96);
+@define-color menu_surface rgba(49, 50, 68, 0.72);
+@define-color menu_surface_hover rgba(69, 71, 90, 0.90);
+@define-color menu_connected rgba(137, 180, 250, 0.16);
+@define-color menu_border rgba(137, 180, 250, 0.32);
+@define-color menu_accent #89b4fa;
+@define-color menu_text #cdd6f4;
+@define-color menu_subtext #a6adc8;
+@define-color menu_danger #f38ba8;
+
+.just-menu-window,
+.wifi-menu-window,
+.bt-menu-window {
+    background-color: transparent;
+    color: @menu_text;
+}
+
+.just-menu-shell,
+.wifi-menu-shell,
+.bt-menu-shell {
+    background-color: @menu_bg;
+    border: 1px solid @menu_border;
+    border-radius: 14px;
+}
+
+.just-title,
+.wifi-title,
+.bt-title {
+    font-size: 15px;
+    font-weight: 700;
+}
+
+.just-status,
+.wifi-status,
+.bt-status {
+    font-size: 12px;
+    color: @menu_subtext;
+}
+
+.just-list,
+.wifi-list,
+.bt-list {
+    background-color: transparent;
+}
+
+.just-list > row,
+.wifi-list > row,
+.bt-list > row {
+    padding: 0;
+    margin-bottom: 6px;
+    background-color: transparent;
+}
+
+.just-list > row:hover,
+.wifi-list > row:hover,
+.bt-list > row:hover {
+    background-color: transparent;
+}
+
+.just-row,
+.wifi-row,
+.bt-row {
+    background-color: @menu_surface;
+    border-radius: 10px;
+    padding: 0;
+}
+
+.just-row:hover,
+.wifi-row:hover,
+.bt-row:hover {
+    background-color: @menu_surface_hover;
+}
+
+.just-row-connected,
+.wifi-row-connected,
+.bt-row-connected {
+    background-color: @menu_connected;
+    border: 1px solid @menu_border;
+}
+
+.just-item-title,
+.wifi-ssid,
+.bt-device-name {
+    font-size: 13px;
+    font-weight: 600;
+}
+
+.just-subtitle,
+.wifi-subtitle,
+.bt-subtitle {
+    font-size: 11px;
+    color: @menu_subtext;
+}
+
+.just-badge,
+.bt-badge {
+    font-size: 10px;
+    font-weight: 600;
+    padding: 2px 6px;
+    border-radius: 6px;
+    background-color: alpha(@menu_accent, 0.18);
+    color: @menu_accent;
+}
+
+.just-icon-btn,
+.wifi-icon-btn,
+.bt-icon-btn {
+    min-width: 30px;
+    min-height: 30px;
+    padding: 4px;
+    border-radius: 8px;
+}
+
+.just-action-btn,
+.just-connect-btn,
+.just-forget-btn,
+.wifi-action-btn,
+.wifi-scan-btn,
+.wifi-connect-btn,
+.wifi-forget-btn,
+.bt-action-btn,
+.bt-scan-btn,
+.bt-connect-btn,
+.bt-forget-btn {
+    min-height: 28px;
+    padding: 4px 10px;
+    font-size: 12px;
+    border-radius: 8px;
+}
+
+.just-forget-btn,
+.wifi-forget-btn,
+.bt-forget-btn {
+    color: @menu_danger;
+}
+
+.just-inline-box,
+.wifi-password-box,
+.bt-pairing-box {
+    padding: 10px;
+    border-radius: 10px;
+    background-color: @menu_surface;
+    border: 1px solid @menu_accent;
+}
+
+.just-connect-btn,
+.wifi-connect-btn,
+.bt-connect-btn {
+    background-color: @menu_accent;
+    color: #11111b;
+    font-weight: 600;
+}
+
+.just-menu-popover contents,
+.wifi-menu-popover contents,
+.bt-menu-popover contents {
+    background-color: @menu_bg;
+    border: 1px solid @menu_border;
+    border-radius: 12px;
+    padding: 6px;
+}
+
+.just-popover-btn,
+.wifi-popover-btn,
+.bt-popover-btn {
+    border-radius: 8px;
+    padding: 6px 10px;
+    font-size: 13px;
+}
+
+.just-popover-btn:hover,
+.wifi-popover-btn:hover,
+.bt-popover-btn:hover {
+    background-color: @menu_surface_hover;
+}
+
+.just-about-card,
+.wifi-about-card,
+.bt-about-card {
+    padding: 12px;
+    border-radius: 12px;
+    background-color: @menu_surface;
+}
+
+.just-row-expand-btn,
+.wifi-row-expand-btn,
+.bt-row-expand-btn {
+    padding: 8px 10px;
+    background: transparent;
+    border: none;
+    box-shadow: none;
+}
+
+.just-row-expand-btn:hover,
+.wifi-row-expand-btn:hover,
+.bt-row-expand-btn:hover {
+    background: transparent;
+}
+
+.just-details-box,
+.wifi-details-box,
+.bt-details-box {
+    padding: 8px 10px;
+    margin: 0 8px 8px 8px;
+    border-radius: 8px;
+    background-color: rgba(17, 17, 27, 0.42);
+}
+
+.just-item-icon,
+.wifi-signal-icon,
+.bt-device-icon {
+    color: @menu_subtext;
+}
+
+.wifi-lock-icon {
+    color: @menu_subtext;
+    opacity: 0.75;
+}
