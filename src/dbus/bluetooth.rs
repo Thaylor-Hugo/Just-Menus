@@ -1,5 +1,7 @@
 use std::collections::HashMap;
+use std::sync::Arc;
 
+use tokio::sync::RwLock;
 use zbus::fdo::{ManagedObjects, ObjectManagerProxy};
 use zbus::names::OwnedInterfaceName;
 use zbus::zvariant::{Array, ObjectPath, OwnedObjectPath, OwnedValue};
@@ -50,10 +52,11 @@ pub struct BluetoothSnapshot {
 }
 
 /// Gerenciador de alto nível para comunicação com o BlueZ via D-Bus.
+#[derive(Clone)]
 pub struct BluetoothManager {
     connection: zbus::Connection,
     object_manager: ObjectManagerProxy<'static>,
-    active_adapter_path: Option<OwnedObjectPath>,
+    active_adapter_path: Arc<RwLock<Option<OwnedObjectPath>>>,
 }
 
 impl BluetoothManager {
@@ -68,10 +71,10 @@ impl BluetoothManager {
             .build()
             .await?;
 
-        let mut manager = Self {
+        let manager = Self {
             connection,
             object_manager,
-            active_adapter_path: None,
+            active_adapter_path: Arc::new(RwLock::new(None)),
         };
         manager.select_initial_adapter(preferred_adapter).await?;
         Ok(manager)
@@ -89,7 +92,7 @@ impl BluetoothManager {
 
     /// Seleciona o adaptador ativo pelo caminho D-Bus ou nome curto (ex: `hci0`).
     pub async fn select_initial_adapter(
-        &mut self,
+        &self,
         preferred_adapter: Option<&str>,
     ) -> zbus::Result<()> {
         let objects = self.object_manager.get_managed_objects().await?;
@@ -105,17 +108,15 @@ impl BluetoothManager {
             })
             .or_else(|| adapters.first());
 
-        self.active_adapter_path = chosen.map(|a| a.path.clone());
+        *self.active_adapter_path.write().await = chosen.map(|a| a.path.clone());
         Ok(())
     }
 
     /// Coleta o snapshot atual de adaptadores e dispositivos do BlueZ.
     pub async fn snapshot(&self) -> zbus::Result<BluetoothSnapshot> {
         let objects = self.object_manager.get_managed_objects().await?;
-        Ok(build_snapshot(
-            &objects,
-            self.active_adapter_path.as_ref(),
-        ))
+        let active = self.active_adapter_path.read().await.clone();
+        Ok(build_snapshot(&objects, active.as_ref()))
     }
 
     /// Liga ou desliga o rádio do adaptador ativo.
@@ -212,11 +213,16 @@ impl BluetoothManager {
     }
 
     async fn active_adapter_proxy(&self) -> zbus::Result<Adapter1Proxy<'_>> {
-        let path = self.active_adapter_path.as_ref().ok_or_else(|| {
-            zbus::Error::Failure("Nenhum adaptador Bluetooth disponível".to_string())
-        })?;
+        let path = self
+            .active_adapter_path
+            .read()
+            .await
+            .clone()
+            .ok_or_else(|| {
+                zbus::Error::Failure("Nenhum adaptador Bluetooth disponível".to_string())
+            })?;
         Adapter1Proxy::builder(&self.connection)
-            .path(path.as_ref())?
+            .path(path)?
             .build()
             .await
     }
