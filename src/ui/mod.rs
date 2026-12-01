@@ -1920,7 +1920,7 @@ fn spawn_backend_worker(
 
             let preferred = (!config.preferred_adapter.is_empty())
                 .then_some(config.preferred_adapter.as_str());
-            let mut manager = match BluetoothManager::new(connection, preferred).await {
+            let manager = match BluetoothManager::new(connection, preferred).await {
                 Ok(m) => m,
                 Err(e) => {
                     let _ = ui_tx.send(AppMsg::BackendError(format!("BlueZ erro: {e}")));
@@ -1982,7 +1982,16 @@ fn spawn_backend_worker(
                             }
                             BackendCmd::RespondPairing(reply) => {
                                 if let Some(resp) = pending_agent.take() {
-                                    deliver_pairing_reply(resp, reply);
+                                    let auto_trust_path =
+                                        deliver_pairing_reply(resp, reply, config.auto_trust_on_pair);
+                                    if let Some(dev_path) = auto_trust_path {
+                                        let mgr = manager.clone();
+                                        tokio::spawn(async move {
+                                            if let Ok(p) = ObjectPath::try_from(dev_path.as_str()) {
+                                                let _ = mgr.set_trusted(p, true).await;
+                                            }
+                                        });
+                                    }
                                 }
                             }
                             BackendCmd::ApplyVisibilityPolicy { mode, timeout_secs } => {
@@ -2013,7 +2022,13 @@ fn spawn_backend_worker(
                             .await
                             .map(|s| s.devices)
                             .unwrap_or_default();
-                        handle_agent_event(event, &devices, &mut pending_agent, &ui_tx);
+                        handle_agent_event(
+                            event,
+                            &devices,
+                            config.auto_trust_on_pair,
+                            &mut pending_agent,
+                            &ui_tx,
+                        );
                     }
                     Some(_) = next_stream_opt(&mut added) => {
                         if let Ok(snap) = manager.snapshot().await {
@@ -2055,33 +2070,56 @@ async fn apply_visibility_policy(
 }
 
 enum PendingResponder {
-    Confirm(oneshot::Sender<Result<(), AgentError>>),
+    Confirm {
+        tx: oneshot::Sender<Result<(), AgentError>>,
+        auto_trust_path: Option<String>,
+    },
     Pin(oneshot::Sender<Result<String, AgentError>>),
     Passkey(oneshot::Sender<Result<u32, AgentError>>),
 }
 
-fn deliver_pairing_reply(pending: PendingResponder, reply: PairingReply) {
+fn deliver_pairing_reply(
+    pending: PendingResponder,
+    reply: PairingReply,
+    auto_trust: bool,
+) -> Option<String> {
     match (pending, reply) {
-        (PendingResponder::Confirm(tx), PairingReply::Confirm(true)) => {
+        (
+            PendingResponder::Confirm {
+                tx,
+                auto_trust_path,
+            },
+            PairingReply::Confirm(true),
+        ) => {
             let _ = tx.send(Ok(()));
+            if auto_trust {
+                auto_trust_path
+            } else {
+                None
+            }
         }
-        (PendingResponder::Confirm(tx), _) => {
+        (PendingResponder::Confirm { tx, .. }, _) => {
             let _ = tx.send(Err(AgentError::Rejected("Rejeitado".into())));
+            None
         }
         (PendingResponder::Pin(tx), PairingReply::Text(Some(pin))) => {
             let _ = tx.send(Ok(pin));
+            None
         }
         (PendingResponder::Pin(tx), _) => {
             let _ = tx.send(Err(AgentError::Canceled("Cancelado".into())));
+            None
         }
         (PendingResponder::Passkey(tx), PairingReply::Text(Some(raw))) => {
             let res = raw
                 .parse::<u32>()
                 .map_err(|_| AgentError::Rejected("Passkey inválida".into()));
             let _ = tx.send(res);
+            None
         }
         (PendingResponder::Passkey(tx), _) => {
             let _ = tx.send(Err(AgentError::Canceled("Cancelado".into())));
+            None
         }
     }
 }
@@ -2089,13 +2127,13 @@ fn deliver_pairing_reply(pending: PendingResponder, reply: PairingReply) {
 fn handle_agent_event(
     event: AgentEvent,
     devices: &[BluetoothDevice],
+    auto_trust: bool,
     pending: &mut Option<PendingResponder>,
     ui_tx: &relm4::Sender<AppMsg>,
 ) {
+    let find_dev = |path: &str| devices.iter().find(|d| d.path.as_str() == path);
     let label_for = |path: &str| -> String {
-        devices
-            .iter()
-            .find(|d| d.path.as_str() == path)
+        find_dev(path)
             .map(|d| d.alias.clone())
             .unwrap_or_else(|| path.to_string())
     };
@@ -2106,7 +2144,10 @@ fn handle_agent_event(
             passkey,
             responder,
         } => {
-            *pending = Some(PendingResponder::Confirm(responder));
+            *pending = Some(PendingResponder::Confirm {
+                tx: responder,
+                auto_trust_path: Some(device.as_str().to_string()),
+            });
             let _ = ui_tx.send(AppMsg::AgentPrompt(Some(PairingPrompt::ConfirmPasskey {
                 device_label: label_for(device.as_str()),
                 passkey,
@@ -2142,7 +2183,10 @@ fn handle_agent_event(
             })));
         }
         AgentEvent::RequestAuthorization { device, responder } => {
-            *pending = Some(PendingResponder::Confirm(responder));
+            *pending = Some(PendingResponder::Confirm {
+                tx: responder,
+                auto_trust_path: Some(device.as_str().to_string()),
+            });
             let _ = ui_tx.send(AppMsg::AgentPrompt(Some(PairingPrompt::Authorize {
                 device_label: label_for(device.as_str()),
                 detail: None,
@@ -2153,16 +2197,52 @@ fn handle_agent_event(
             uuid,
             responder,
         } => {
-            *pending = Some(PendingResponder::Confirm(responder));
+            // Se o dispositivo já é confiável (ou pareado com auto_trust), autoriza automaticamente.
+            if let Some(dev) = find_dev(device.as_str())
+                && (dev.trusted || (auto_trust && dev.paired))
+            {
+                let _ = responder.send(Ok(()));
+                return;
+            }
+            *pending = Some(PendingResponder::Confirm {
+                tx: responder,
+                auto_trust_path: None,
+            });
             let _ = ui_tx.send(AppMsg::AgentPrompt(Some(PairingPrompt::Authorize {
                 device_label: label_for(device.as_str()),
-                detail: Some(uuid),
+                detail: Some(friendly_service_name(&uuid)),
             })));
         }
         AgentEvent::Cancel | AgentEvent::Release => {
             *pending = None;
             let _ = ui_tx.send(AppMsg::AgentPrompt(None));
         }
+    }
+}
+
+fn friendly_service_name(uuid: &str) -> String {
+    let lower = uuid.to_lowercase();
+    if lower.starts_with("0000110a")
+        || lower.starts_with("0000110b")
+        || lower.starts_with("0000110d")
+    {
+        "Áudio Bluetooth (A2DP)".to_string()
+    } else if lower.starts_with("0000111e") || lower.starts_with("00001108") {
+        "Chamadas / Viva-voz (HFP)".to_string()
+    } else if lower.starts_with("0000110c") || lower.starts_with("0000110e") {
+        "Controle de mídia (AVRCP)".to_string()
+    } else if lower.starts_with("0000112f") || lower.starts_with("00001130") {
+        "Agenda telefônica (PBAP)".to_string()
+    } else if lower.starts_with("00001115") || lower.starts_with("00001116") {
+        "Rede / Tethering (PAN)".to_string()
+    } else if lower.starts_with("00001105") || lower.starts_with("00001106") {
+        "Transferência de arquivos (OBEX)".to_string()
+    } else if lower.starts_with("00001132") {
+        "Mensagens (MAP)".to_string()
+    } else if lower.starts_with("00001124") || lower.starts_with("00001812") {
+        "Teclado / Mouse (HID)".to_string()
+    } else {
+        uuid.to_string()
     }
 }
 
@@ -2212,48 +2292,38 @@ async fn handle_backend_cmd(
                 let _ = manager.stop_discovery().await;
                 *started_discovery = false;
             }
-            match ObjectPath::try_from(path.as_str()) {
-                Ok(p) => {
-                    let r = manager.connect_device(p).await;
-                    let _ = ui_tx.send(AppMsg::SetBusy(false));
-                    if r.is_ok() {
-                        let _ = ui_tx.send(AppMsg::ConnectedSuccess);
-                    }
-                    r
-                }
-                Err(e) => Err(zbus::Error::Variant(e)),
-            }
+            spawn_device_op(manager, ui_tx, true, move |mgr| async move {
+                let p = ObjectPath::try_from(path.as_str()).map_err(zbus::Error::Variant)?;
+                mgr.connect_device(p).await
+            });
+            Ok(())
         }
-        BackendCmd::Disconnect(path) => match ObjectPath::try_from(path.as_str()) {
-            Ok(p) => {
-                let r = manager.disconnect_device(p).await;
-                let _ = ui_tx.send(AppMsg::SetBusy(false));
-                r
-            }
-            Err(e) => Err(zbus::Error::Variant(e)),
-        },
+        BackendCmd::Disconnect(path) => {
+            spawn_device_op(manager, ui_tx, false, move |mgr| async move {
+                let p = ObjectPath::try_from(path.as_str()).map_err(zbus::Error::Variant)?;
+                mgr.disconnect_device(p).await
+            });
+            Ok(())
+        }
         BackendCmd::Pair { path, auto_trust } => {
             if *started_discovery {
                 let _ = manager.stop_discovery().await;
                 *started_discovery = false;
             }
-            match ObjectPath::try_from(path.as_str()) {
-                Ok(p) => {
-                    let r = manager.pair_device(p, auto_trust).await;
-                    let _ = ui_tx.send(AppMsg::SetBusy(false));
-                    r
-                }
-                Err(e) => Err(zbus::Error::Variant(e)),
-            }
+            // Executa em task separada para não bloquear o `tokio::select!` durante o Agent1.
+            spawn_device_op(manager, ui_tx, false, move |mgr| async move {
+                let p = ObjectPath::try_from(path.as_str()).map_err(zbus::Error::Variant)?;
+                mgr.pair_device(p, auto_trust).await
+            });
+            Ok(())
         }
-        BackendCmd::Remove(path) => match ObjectPath::try_from(path.as_str()) {
-            Ok(p) => {
-                let r = manager.remove_device(p).await;
-                let _ = ui_tx.send(AppMsg::SetBusy(false));
-                r
-            }
-            Err(e) => Err(zbus::Error::Variant(e)),
-        },
+        BackendCmd::Remove(path) => {
+            spawn_device_op(manager, ui_tx, false, move |mgr| async move {
+                let p = ObjectPath::try_from(path.as_str()).map_err(zbus::Error::Variant)?;
+                mgr.remove_device(p).await
+            });
+            Ok(())
+        }
         BackendCmd::RenameDevice { path, alias } => match ObjectPath::try_from(path.as_str()) {
             Ok(p) => manager.set_device_alias(p, &alias).await,
             Err(e) => Err(zbus::Error::Variant(e)),
@@ -2277,6 +2347,37 @@ async fn handle_backend_cmd(
     } else {
         let _ = ui_tx.send(AppMsg::BackendStatus(None));
     }
+}
+
+fn spawn_device_op<F, Fut>(
+    manager: &BluetoothManager,
+    ui_tx: &relm4::Sender<AppMsg>,
+    notify_connected: bool,
+    op: F,
+) where
+    F: FnOnce(BluetoothManager) -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = zbus::Result<()>> + Send,
+{
+    let mgr = manager.clone();
+    let ui = ui_tx.clone();
+    tokio::spawn(async move {
+        let res = op(mgr.clone()).await;
+        let _ = ui.send(AppMsg::SetBusy(false));
+        match res {
+            Ok(()) => {
+                let _ = ui.send(AppMsg::BackendStatus(None));
+                if notify_connected {
+                    let _ = ui.send(AppMsg::ConnectedSuccess);
+                }
+            }
+            Err(e) => {
+                let _ = ui.send(AppMsg::BackendError(friendly_bluez_error(&e)));
+            }
+        }
+        if let Ok(snap) = mgr.snapshot().await {
+            let _ = ui.send(AppMsg::SnapshotUpdated(snap));
+        }
+    });
 }
 
 async fn next_stream_opt<S: StreamExt + Unpin>(stream: &mut Option<S>) -> Option<S::Item> {
