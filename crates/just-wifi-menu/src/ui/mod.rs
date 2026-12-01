@@ -5,7 +5,9 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use futures::StreamExt;
-use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
+use just_menu_core::i18n::ThemePreset;
+use just_menu_core::layer_shell::{apply_layer_anchor, configure_layer_shell, setup_close_handlers};
+use just_menu_core::widgets::{disable_scroll_until_focused, open_uri_safe};
 use relm4::factory::FactoryVecDeque;
 use relm4::gtk;
 use relm4::gtk::gdk;
@@ -72,14 +74,6 @@ impl ActivePage {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ThemePreset {
-    Catppuccin,
-    TokyoNight,
-    Nord,
-    Gruvbox,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ColorTarget {
     Primary,
     Secondary,
@@ -111,6 +105,7 @@ pub enum AppMsg {
     LaunchWithApp(usize),
     CloseAppChooser,
     ReloadCss,
+    SaveGlobalConfig,
     ToggleWifi(bool),
     Scan,
     SelectNetwork(WifiNetwork),
@@ -623,6 +618,17 @@ impl SimpleComponent for WifiApp {
                                     set_label: i18n::strings(model.config.language).reload_css,
                                     add_css_class: "wifi-action-btn",
                                     connect_clicked => AppMsg::ReloadCss,
+                                },
+
+                                gtk::Button {
+                                    #[watch]
+                                    set_label: if model.config.language == Language::Pt {
+                                        "Aplicar estilo/layout a todos os menus (just-menus)"
+                                    } else {
+                                        "Apply style/layout to all menus (just-menus)"
+                                    },
+                                    add_css_class: "wifi-connect-btn",
+                                    connect_clicked => AppMsg::SaveGlobalConfig,
                                 },
 
                                 // Seletor inline de aplicativo compatível (sem diálogo externo)
@@ -1167,12 +1173,7 @@ impl SimpleComponent for WifiApp {
                             #[watch]
                             set_label: i18n::strings(model.config.language).about_github,
                             connect_activate_link => |_| {
-                                if let Err(e) = std::process::Command::new("xdg-open")
-                                    .arg(env!("CARGO_PKG_REPOSITORY"))
-                                    .spawn()
-                                {
-                                    tracing::warn!("Falha ao abrir link com xdg-open: {e}");
-                                }
+                                open_uri_safe(env!("CARGO_PKG_REPOSITORY"));
                                 gtk::glib::Propagation::Stop
                             },
                         },
@@ -1214,8 +1215,13 @@ impl SimpleComponent for WifiApp {
         let close_on_focus_loss_flag = Rc::new(Cell::new(config.close_on_focus_loss));
 
         config::apply_css(&config);
-        setup_layer_shell(&root, &config);
-        setup_close_handlers(&root, &menu_popover, &close_on_focus_loss_flag, &sender);
+        configure_layer_shell(&root, &config.core, "just-wifi-menu");
+        {
+            let esc_sender = sender.clone();
+            setup_close_handlers(&root, &menu_popover, &close_on_focus_loss_flag, move || {
+                esc_sender.input(AppMsg::EscapePressed);
+            });
+        }
 
         let networks = FactoryVecDeque::builder()
             .launch(gtk::ListBox::default())
@@ -1339,7 +1345,7 @@ impl SimpleComponent for WifiApp {
                 }
                 self.config.anchor = anchor;
                 self.config.save();
-                apply_layer_shell_position(&self.window, &self.config);
+                apply_layer_anchor(&self.window, &self.config.core);
             }
             AppMsg::SetMarginTop(val) => {
                 if self.config.margin_top == val {
@@ -1347,7 +1353,7 @@ impl SimpleComponent for WifiApp {
                 }
                 self.config.margin_top = val;
                 self.config.save();
-                apply_layer_shell_position(&self.window, &self.config);
+                apply_layer_anchor(&self.window, &self.config.core);
             }
             AppMsg::SetMarginRight(val) => {
                 if self.config.margin_right == val {
@@ -1355,19 +1361,11 @@ impl SimpleComponent for WifiApp {
                 }
                 self.config.margin_right = val;
                 self.config.save();
-                apply_layer_shell_position(&self.window, &self.config);
+                apply_layer_anchor(&self.window, &self.config.core);
             }
             AppMsg::ApplyThemePreset(preset) => {
-                let (primary, secondary, bg, text) = match preset {
-                    ThemePreset::Catppuccin => ("#89b4fa", "#313244", "#181825", "#cdd6f4"),
-                    ThemePreset::TokyoNight => ("#7aa2f7", "#24283b", "#1a1b26", "#c0caf5"),
-                    ThemePreset::Nord => ("#88c0d0", "#3b4252", "#2e3440", "#eceff4"),
-                    ThemePreset::Gruvbox => ("#fabd2f", "#3c3836", "#282828", "#ebdbb2"),
-                };
-                self.config.primary_color = primary.to_string();
-                self.config.secondary_color = secondary.to_string();
-                self.config.bg_color = bg.to_string();
-                self.config.text_color = text.to_string();
+                let (primary, secondary, _, _) = preset.colors();
+                self.config.core.apply_preset(preset);
                 self.primary_color_entry.set_text(primary);
                 self.secondary_color_entry.set_text(secondary);
                 if let Some(target) = self.active_color_target {
@@ -1482,7 +1480,7 @@ impl SimpleComponent for WifiApp {
                 }
                 self.config.margin_bottom = val;
                 self.config.save();
-                apply_layer_shell_position(&self.window, &self.config);
+                apply_layer_anchor(&self.window, &self.config.core);
             }
             AppMsg::SetMarginLeft(val) => {
                 if self.config.margin_left == val {
@@ -1490,7 +1488,7 @@ impl SimpleComponent for WifiApp {
                 }
                 self.config.margin_left = val;
                 self.config.save();
-                apply_layer_shell_position(&self.window, &self.config);
+                apply_layer_anchor(&self.window, &self.config.core);
             }
             AppMsg::SetCloseOnConnect(enabled) => {
                 if self.config.close_on_connect == enabled {
@@ -1551,6 +1549,14 @@ impl SimpleComponent for WifiApp {
             AppMsg::ReloadCss => {
                 config::apply_css(&self.config);
                 self.status_text = i18n::strings(self.config.language).css_reloaded.to_string();
+            }
+            AppMsg::SaveGlobalConfig => {
+                self.config.save_global();
+                self.status_text = if self.config.language == Language::Pt {
+                    "Configuração salva no ecossistema (just-menus)!".to_string()
+                } else {
+                    "Saved to ecosystem config (just-menus)!".to_string()
+                };
             }
             AppMsg::ToggleWifi(enabled) => {
                 if self.wifi_enabled == enabled {
@@ -2180,141 +2186,11 @@ fn config_dir_display() -> String {
         .unwrap_or_else(|| "~/.config/just-wifi-menu".to_string())
 }
 
-fn disable_scroll_until_focused(spin: &gtk::SpinButton) {
-    let controllers = spin.observe_controllers();
-    let mut scroll_controllers = Vec::new();
-    for i in 0..controllers.n_items() {
-        if let Some(obj) = controllers.item(i)
-            && let Ok(scroll_ctrl) = obj.downcast::<gtk::EventControllerScroll>()
-        {
-            scroll_ctrl.set_propagation_phase(gtk::PropagationPhase::None);
-            scroll_controllers.push(scroll_ctrl);
-        }
-    }
-
-    if scroll_controllers.is_empty() {
-        return;
-    }
-
-    let focus_ctrl = gtk::EventControllerFocus::new();
-    let enter_ctrls = scroll_controllers.clone();
-    focus_ctrl.connect_enter(move |_| {
-        for c in &enter_ctrls {
-            c.set_propagation_phase(gtk::PropagationPhase::Bubble);
-        }
-    });
-    let leave_ctrls = scroll_controllers;
-    focus_ctrl.connect_leave(move |_| {
-        for c in &leave_ctrls {
-            c.set_propagation_phase(gtk::PropagationPhase::None);
-        }
-    });
-    spin.add_controller(focus_ctrl);
-}
-
 fn rgba_to_hex(rgba: &gdk::RGBA) -> String {
     let r = (rgba.red().clamp(0.0, 1.0) * 255.0).round() as u8;
     let g = (rgba.green().clamp(0.0, 1.0) * 255.0).round() as u8;
     let b = (rgba.blue().clamp(0.0, 1.0) * 255.0).round() as u8;
     format!("#{r:02x}{g:02x}{b:02x}")
-}
-
-fn setup_layer_shell(window: &gtk::ApplicationWindow, config: &AppConfig) {
-    if !gtk4_layer_shell::is_supported() {
-        tracing::warn!(
-            backend = ?std::env::var("GDK_BACKEND").ok(),
-            "gtk4-layer-shell não suportado neste backend"
-        );
-        return;
-    }
-
-    tracing::debug!(anchor = %config.anchor, "Inicializando layer-shell");
-
-    window.init_layer_shell();
-    window.set_namespace(Some("just-wifi-menu"));
-    window.set_layer(Layer::Overlay);
-    window.set_keyboard_mode(KeyboardMode::OnDemand);
-    apply_layer_shell_position(window, config);
-}
-
-fn apply_layer_shell_position(window: &gtk::ApplicationWindow, config: &AppConfig) {
-    if !gtk4_layer_shell::is_supported() {
-        return;
-    }
-
-    window.set_margin(Edge::Top, config.margin_top);
-    window.set_margin(Edge::Right, config.margin_right);
-    window.set_margin(Edge::Bottom, config.margin_bottom);
-    window.set_margin(Edge::Left, config.margin_left);
-
-    for edge in [Edge::Top, Edge::Right, Edge::Bottom, Edge::Left] {
-        window.set_anchor(edge, false);
-    }
-
-    match config.anchor.as_str() {
-        "top-right" => {
-            window.set_anchor(Edge::Top, true);
-            window.set_anchor(Edge::Right, true);
-        }
-        "top-left" => {
-            window.set_anchor(Edge::Top, true);
-            window.set_anchor(Edge::Left, true);
-        }
-        "bottom-right" => {
-            window.set_anchor(Edge::Bottom, true);
-            window.set_anchor(Edge::Right, true);
-        }
-        "bottom-left" => {
-            window.set_anchor(Edge::Bottom, true);
-            window.set_anchor(Edge::Left, true);
-        }
-        _ => {}
-    }
-}
-
-fn setup_close_handlers(
-    window: &gtk::ApplicationWindow,
-    menu_popover: &gtk::Popover,
-    close_on_focus_loss: &Rc<Cell<bool>>,
-    sender: &ComponentSender<WifiApp>,
-) {
-    let key_controller = gtk::EventControllerKey::new();
-    let sender_clone = sender.clone();
-    key_controller.connect_key_pressed(move |_, key, _, _| {
-        if key == gdk::Key::Escape {
-            sender_clone.input(AppMsg::EscapePressed);
-            gtk::glib::Propagation::Stop
-        } else {
-            gtk::glib::Propagation::Proceed
-        }
-    });
-    window.add_controller(key_controller);
-
-    let was_active = Cell::new(false);
-    let popover_ref = menu_popover.clone();
-    let flag_focus = Rc::clone(close_on_focus_loss);
-    window.connect_is_active_notify(move |win| {
-        if win.is_active() {
-            was_active.set(true);
-        } else if flag_focus.get() && was_active.get() && !popover_ref.is_visible() {
-            relm4::main_application().quit();
-        }
-    });
-
-    let win_weak = window.downgrade();
-    let flag_popover = Rc::clone(close_on_focus_loss);
-    menu_popover.connect_closed(move |_| {
-        let win_weak = win_weak.clone();
-        let flag = Rc::clone(&flag_popover);
-        gtk::glib::idle_add_local_once(move || {
-            if flag.get()
-                && let Some(win) = win_weak.upgrade()
-                && !win.is_active()
-            {
-                relm4::main_application().quit();
-            }
-        });
-    });
 }
 
 pub fn run_gui(config: AppConfig) {
