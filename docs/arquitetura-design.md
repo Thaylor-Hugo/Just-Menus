@@ -27,8 +27,7 @@ Just-My/
 ├── README.md
 ├── packaging/PKGBUILD                # Split package (pacotes individuais + meta-pacote just-menus)
 ├── docs/
-│   ├── arquitetura-design.md         # Este documento
-│   └── review.md                     # Pendências e melhorias técnicas mapeadas
+│   └── arquitetura-design.md         # Este documento
 └── crates/
     ├── just-menu-core/               # Biblioteca compartilhada (linkada estaticamente em cada binário)
     │   ├── Cargo.toml
