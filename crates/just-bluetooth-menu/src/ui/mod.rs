@@ -166,6 +166,7 @@ pub enum AppMsg {
     ClearTransientStatus,
     ClearSettingsFeedback,
     EscapePressed,
+    CloseWindow,
     CloseRequested,
 }
 
@@ -366,6 +367,18 @@ impl SimpleComponent for BluetoothApp {
                                         },
                                     },
                                 },
+                            },
+
+                            gtk::Button {
+                                set_icon_name: "window-close-symbolic",
+                                add_css_class: "bt-icon-btn",
+                                #[watch]
+                                set_tooltip_text: Some(match model.config.language {
+                                    Language::Pt => "Fechar",
+                                    Language::En => "Close",
+                                }),
+                                set_valign: gtk::Align::Center,
+                                connect_clicked => AppMsg::CloseWindow,
                             },
                         },
 
@@ -1724,6 +1737,12 @@ impl SimpleComponent for BluetoothApp {
                     self.active_page = ActivePage::Main;
                     return;
                 }
+                self.shutdown_backend();
+                if let Some(app) = gio::Application::default() {
+                    app.quit();
+                }
+            }
+            AppMsg::CloseWindow => {
                 self.shutdown_backend();
                 if let Some(app) = gio::Application::default() {
                     app.quit();

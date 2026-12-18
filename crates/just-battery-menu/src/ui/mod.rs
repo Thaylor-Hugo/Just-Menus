@@ -93,7 +93,8 @@ pub enum AppMsg {
     BackToMain,
     OpenConfigFile,
     OpenStyleFile,
-    SetLanguage(Language),
+    ReloadCss,
+    ToggleLanguage,
     ApplyPreset(ThemePreset),
     SetAnchor(&'static str),
     SetMarginTop(i32),
@@ -189,6 +190,19 @@ impl SimpleComponent for BatteryApp {
                                 connect_clicked => AppMsg::Refresh,
                             },
 
+                            gtk::Button {
+                                add_css_class: "just-icon-btn",
+                                #[watch]
+                                set_label: match model.config.language {
+                                    Language::Pt => "PT",
+                                    Language::En => "EN",
+                                },
+                                #[watch]
+                                set_tooltip_text: Some(i18n::language_tooltip(model.config.language)),
+                                set_valign: gtk::Align::Center,
+                                connect_clicked => AppMsg::ToggleLanguage,
+                            },
+
                             #[name = "menu_button"]
                             gtk::MenuButton {
                                 add_css_class: "just-icon-btn",
@@ -201,7 +215,7 @@ impl SimpleComponent for BatteryApp {
                                     #[name = "menu_popover_content"]
                                     gtk::Box {
                                         set_orientation: gtk::Orientation::Vertical,
-                                        set_spacing: 2,
+                                        set_spacing: 4,
 
                                         gtk::Button {
                                             add_css_class: "flat",
@@ -219,34 +233,17 @@ impl SimpleComponent for BatteryApp {
                                             set_label: i18n::menu_about(model.config.language),
                                             connect_clicked => AppMsg::OpenAbout,
                                         },
-                                        gtk::Separator {},
-                                        gtk::Button {
-                                            add_css_class: "flat",
-                                            add_css_class: "just-popover-btn",
-                                            set_halign: gtk::Align::Fill,
-                                            #[watch]
-                                            set_label: i18n::menu_open_config(model.config.language),
-                                            connect_clicked => AppMsg::OpenConfigFile,
-                                        },
-                                        gtk::Button {
-                                            add_css_class: "flat",
-                                            add_css_class: "just-popover-btn",
-                                            set_halign: gtk::Align::Fill,
-                                            #[watch]
-                                            set_label: i18n::menu_open_style(model.config.language),
-                                            connect_clicked => AppMsg::OpenStyleFile,
-                                        },
-                                        gtk::Separator {},
-                                        gtk::Button {
-                                            add_css_class: "flat",
-                                            add_css_class: "just-popover-btn",
-                                            set_halign: gtk::Align::Fill,
-                                            #[watch]
-                                            set_label: i18n::menu_close(model.config.language),
-                                            connect_clicked => AppMsg::CloseWindow,
-                                        },
                                     }
                                 }
+                            },
+
+                            gtk::Button {
+                                add_css_class: "just-icon-btn",
+                                set_icon_name: "window-close-symbolic",
+                                #[watch]
+                                set_tooltip_text: Some(i18n::menu_close(model.config.language)),
+                                set_valign: gtk::Align::Center,
+                                connect_clicked => AppMsg::CloseWindow,
                             },
                         },
 
@@ -565,44 +562,18 @@ impl SimpleComponent for BatteryApp {
                                 set_orientation: gtk::Orientation::Vertical,
                                 set_spacing: 10,
 
-                                // Language
+                                // Seção Aparência
                                 gtk::Box {
+                                    add_css_class: "just-about-card",
                                     set_orientation: gtk::Orientation::Vertical,
-                                    set_spacing: 4,
+                                    set_spacing: 8,
 
                                     gtk::Label {
-                                        add_css_class: "just-subtitle",
+                                        add_css_class: "just-item-title",
                                         set_halign: gtk::Align::Start,
                                         #[watch]
-                                        set_label: i18n::settings_language(model.config.language),
+                                        set_label: i18n::settings_appearance_section(model.config.language),
                                     },
-
-                                    gtk::Box {
-                                        set_orientation: gtk::Orientation::Horizontal,
-                                        set_homogeneous: true,
-                                        set_spacing: 6,
-
-                                        gtk::ToggleButton {
-                                            add_css_class: "just-action-btn",
-                                            set_label: "Português",
-                                            #[watch]
-                                            set_active: model.config.language == Language::Pt,
-                                            connect_clicked => AppMsg::SetLanguage(Language::Pt),
-                                        },
-                                        gtk::ToggleButton {
-                                            add_css_class: "just-action-btn",
-                                            set_label: "English",
-                                            #[watch]
-                                            set_active: model.config.language == Language::En,
-                                            connect_clicked => AppMsg::SetLanguage(Language::En),
-                                        },
-                                    },
-                                },
-
-                                // Theme presets (2x2 grid)
-                                gtk::Box {
-                                    set_orientation: gtk::Orientation::Vertical,
-                                    set_spacing: 4,
 
                                     gtk::Label {
                                         add_css_class: "just-subtitle",
@@ -641,12 +612,98 @@ impl SimpleComponent for BatteryApp {
                                             connect_clicked => AppMsg::ApplyPreset(ThemePreset::Gruvbox),
                                         },
                                     },
+
+                                    gtk::Label {
+                                        add_css_class: "just-subtitle",
+                                        set_halign: gtk::Align::Start,
+                                        #[watch]
+                                        set_label: i18n::settings_colors(model.config.language),
+                                    },
+
+                                    gtk::Box {
+                                        set_orientation: gtk::Orientation::Horizontal,
+                                        set_spacing: 6,
+
+                                        gtk::Entry {
+                                            set_hexpand: true,
+                                            set_buffer: &model.primary_color_buffer,
+                                            connect_activate => AppMsg::PrimaryColorEdited,
+                                        },
+                                        gtk::Button {
+                                            add_css_class: "just-icon-btn",
+                                            set_icon_name: "color-select-symbolic",
+                                            connect_clicked => AppMsg::ToggleColorPicker(ColorTarget::Primary),
+                                        },
+                                        gtk::Entry {
+                                            set_hexpand: true,
+                                            set_buffer: &model.secondary_color_buffer,
+                                            connect_activate => AppMsg::SecondaryColorEdited,
+                                        },
+                                        gtk::Button {
+                                            add_css_class: "just-icon-btn",
+                                            set_icon_name: "color-select-symbolic",
+                                            connect_clicked => AppMsg::ToggleColorPicker(ColorTarget::Secondary),
+                                        },
+                                    },
+
+                                    gtk::Revealer {
+                                        #[watch]
+                                        set_reveal_child: model.active_color_target.is_some(),
+                                        gtk::Box {
+                                            add_css_class: "just-inline-box",
+                                            set_orientation: gtk::Orientation::Vertical,
+                                            append: &model.color_chooser,
+                                        },
+                                    },
+
+                                    gtk::Label {
+                                        add_css_class: "just-subtitle",
+                                        set_halign: gtk::Align::Start,
+                                        #[watch]
+                                        set_label: i18n::settings_layout(model.config.language),
+                                    },
+
+                                    gtk::Box {
+                                        set_orientation: gtk::Orientation::Horizontal,
+                                        set_homogeneous: true,
+                                        set_spacing: 6,
+
+                                        #[name = "spin_radius"]
+                                        gtk::SpinButton::with_range(0.0, 28.0, 1.0) {
+                                            set_value: model.config.border_radius as f64,
+                                            connect_value_changed[sender] => move |s| {
+                                                sender.input(AppMsg::SetBorderRadius(s.value_as_int()));
+                                            }
+                                        },
+                                        #[name = "spin_spacing"]
+                                        gtk::SpinButton::with_range(2.0, 24.0, 1.0) {
+                                            set_value: model.config.spacing as f64,
+                                            connect_value_changed[sender] => move |s| {
+                                                sender.input(AppMsg::SetSpacing(s.value_as_int()));
+                                            }
+                                        },
+                                        #[name = "spin_padding"]
+                                        gtk::SpinButton::with_range(0.0, 20.0, 1.0) {
+                                            set_value: model.config.row_padding as f64,
+                                            connect_value_changed[sender] => move |s| {
+                                                sender.input(AppMsg::SetRowPadding(s.value_as_int()));
+                                            }
+                                        },
+                                    },
                                 },
 
-                                // Anchor
+                                // Seção Janela e Posição
                                 gtk::Box {
+                                    add_css_class: "just-about-card",
                                     set_orientation: gtk::Orientation::Vertical,
-                                    set_spacing: 4,
+                                    set_spacing: 8,
+
+                                    gtk::Label {
+                                        add_css_class: "just-item-title",
+                                        set_halign: gtk::Align::Start,
+                                        #[watch]
+                                        set_label: i18n::settings_position_section(model.config.language),
+                                    },
 
                                     gtk::Label {
                                         add_css_class: "just-subtitle",
@@ -695,12 +752,6 @@ impl SimpleComponent for BatteryApp {
                                             connect_clicked => AppMsg::SetAnchor("bottom-right"),
                                         },
                                     },
-                                },
-
-                                // Margins
-                                gtk::Box {
-                                    set_orientation: gtk::Orientation::Vertical,
-                                    set_spacing: 4,
 
                                     gtk::Label {
                                         add_css_class: "just-subtitle",
@@ -745,148 +796,109 @@ impl SimpleComponent for BatteryApp {
                                     },
                                 },
 
-                                // Colors
+                                // Seção Comportamento
                                 gtk::Box {
+                                    add_css_class: "just-about-card",
                                     set_orientation: gtk::Orientation::Vertical,
-                                    set_spacing: 4,
+                                    set_spacing: 8,
 
                                     gtk::Label {
-                                        add_css_class: "just-subtitle",
+                                        add_css_class: "just-item-title",
                                         set_halign: gtk::Align::Start,
                                         #[watch]
-                                        set_label: i18n::settings_colors(model.config.language),
+                                        set_label: i18n::settings_behavior_section(model.config.language),
+                                    },
+
+                                    gtk::Box {
+                                        set_orientation: gtk::Orientation::Horizontal,
+                                        set_spacing: 8,
+
+                                        gtk::Label {
+                                            add_css_class: "just-subtitle",
+                                            set_halign: gtk::Align::Start,
+                                            set_hexpand: true,
+                                            #[watch]
+                                            set_label: i18n::settings_min_brightness(model.config.language),
+                                        },
+
+                                        #[name = "spin_min_brightness"]
+                                        gtk::SpinButton::with_range(0.0, 50.0, 1.0) {
+                                            set_value: model.config.min_brightness_percent as f64,
+                                            connect_value_changed[sender] => move |s| {
+                                                sender.input(AppMsg::SetMinBrightness(s.value_as_int().clamp(0, 50) as u8));
+                                            }
+                                        },
+                                    },
+
+                                    gtk::Box {
+                                        set_orientation: gtk::Orientation::Horizontal,
+                                        set_spacing: 8,
+
+                                        gtk::Label {
+                                            add_css_class: "just-subtitle",
+                                            set_halign: gtk::Align::Start,
+                                            set_hexpand: true,
+                                            #[watch]
+                                            set_label: i18n::settings_close_on_focus(model.config.language),
+                                        },
+
+                                        gtk::Switch {
+                                            set_valign: gtk::Align::Center,
+                                            #[watch]
+                                            set_active: model.config.close_on_focus_loss,
+                                            connect_state_set[sender] => move |_, state| {
+                                                sender.input(AppMsg::SetCloseOnFocusLoss(state));
+                                                gtk::glib::Propagation::Proceed
+                                            }
+                                        },
+                                    },
+                                },
+
+                                // Seção Arquivos
+                                gtk::Box {
+                                    add_css_class: "just-about-card",
+                                    set_orientation: gtk::Orientation::Vertical,
+                                    set_spacing: 6,
+
+                                    gtk::Label {
+                                        add_css_class: "just-item-title",
+                                        set_halign: gtk::Align::Start,
+                                        #[watch]
+                                        set_label: i18n::settings_files_section(model.config.language),
                                     },
 
                                     gtk::Box {
                                         set_orientation: gtk::Orientation::Horizontal,
                                         set_spacing: 6,
-
-                                        gtk::Entry {
-                                            set_hexpand: true,
-                                            set_buffer: &model.primary_color_buffer,
-                                            connect_activate => AppMsg::PrimaryColorEdited,
-                                        },
-                                        gtk::Button {
-                                            add_css_class: "just-icon-btn",
-                                            set_icon_name: "color-select-symbolic",
-                                            connect_clicked => AppMsg::ToggleColorPicker(ColorTarget::Primary),
-                                        },
-                                        gtk::Entry {
-                                            set_hexpand: true,
-                                            set_buffer: &model.secondary_color_buffer,
-                                            connect_activate => AppMsg::SecondaryColorEdited,
-                                        },
-                                        gtk::Button {
-                                            add_css_class: "just-icon-btn",
-                                            set_icon_name: "color-select-symbolic",
-                                            connect_clicked => AppMsg::ToggleColorPicker(ColorTarget::Secondary),
-                                        },
-                                    },
-
-                                    gtk::Revealer {
-                                        #[watch]
-                                        set_reveal_child: model.active_color_target.is_some(),
-                                        gtk::Box {
-                                            add_css_class: "just-inline-box",
-                                            set_orientation: gtk::Orientation::Vertical,
-                                            append: &model.color_chooser,
-                                        },
-                                    },
-                                },
-
-                                // Layout metrics
-                                gtk::Box {
-                                    set_orientation: gtk::Orientation::Vertical,
-                                    set_spacing: 4,
-
-                                    gtk::Label {
-                                        add_css_class: "just-subtitle",
-                                        set_halign: gtk::Align::Start,
-                                        #[watch]
-                                        set_label: i18n::settings_layout(model.config.language),
-                                    },
-
-                                    gtk::Box {
-                                        set_orientation: gtk::Orientation::Horizontal,
                                         set_homogeneous: true,
-                                        set_spacing: 6,
 
-                                        #[name = "spin_radius"]
-                                        gtk::SpinButton::with_range(0.0, 28.0, 1.0) {
-                                            set_value: model.config.border_radius as f64,
-                                            connect_value_changed[sender] => move |s| {
-                                                sender.input(AppMsg::SetBorderRadius(s.value_as_int()));
-                                            }
+                                        gtk::Button {
+                                            add_css_class: "just-action-btn",
+                                            #[watch]
+                                            set_label: i18n::menu_open_config(model.config.language),
+                                            connect_clicked => AppMsg::OpenConfigFile,
                                         },
-                                        #[name = "spin_spacing"]
-                                        gtk::SpinButton::with_range(2.0, 24.0, 1.0) {
-                                            set_value: model.config.spacing as f64,
-                                            connect_value_changed[sender] => move |s| {
-                                                sender.input(AppMsg::SetSpacing(s.value_as_int()));
-                                            }
-                                        },
-                                        #[name = "spin_padding"]
-                                        gtk::SpinButton::with_range(0.0, 20.0, 1.0) {
-                                            set_value: model.config.row_padding as f64,
-                                            connect_value_changed[sender] => move |s| {
-                                                sender.input(AppMsg::SetRowPadding(s.value_as_int()));
-                                            }
+                                        gtk::Button {
+                                            add_css_class: "just-action-btn",
+                                            #[watch]
+                                            set_label: i18n::menu_open_style(model.config.language),
+                                            connect_clicked => AppMsg::OpenStyleFile,
                                         },
                                     },
-                                },
 
-                                // Min brightness
-                                gtk::Box {
-                                    set_orientation: gtk::Orientation::Horizontal,
-                                    set_spacing: 8,
-
-                                    gtk::Label {
-                                        add_css_class: "just-subtitle",
-                                        set_halign: gtk::Align::Start,
-                                        set_hexpand: true,
+                                    gtk::Button {
+                                        add_css_class: "just-action-btn",
                                         #[watch]
-                                        set_label: i18n::settings_min_brightness(model.config.language),
+                                        set_label: i18n::settings_reload_css(model.config.language),
+                                        connect_clicked => AppMsg::ReloadCss,
                                     },
 
-                                    #[name = "spin_min_brightness"]
-                                    gtk::SpinButton::with_range(0.0, 50.0, 1.0) {
-                                        set_value: model.config.min_brightness_percent as f64,
-                                        connect_value_changed[sender] => move |s| {
-                                            sender.input(AppMsg::SetMinBrightness(s.value_as_int().clamp(0, 50) as u8));
-                                        }
-                                    },
-                                },
-
-                                // Close on focus loss
-                                gtk::Box {
-                                    set_orientation: gtk::Orientation::Horizontal,
-                                    set_spacing: 8,
-
-                                    gtk::Label {
-                                        add_css_class: "just-subtitle",
-                                        set_halign: gtk::Align::Start,
-                                        set_hexpand: true,
+                                    gtk::Button {
+                                        add_css_class: "just-connect-btn",
                                         #[watch]
-                                        set_label: i18n::settings_close_on_focus(model.config.language),
+                                        set_label: i18n::settings_apply_global(model.config.language),
+                                        connect_clicked => AppMsg::ApplyGlobalStyle,
                                     },
-
-                                    gtk::Switch {
-                                        set_valign: gtk::Align::Center,
-                                        #[watch]
-                                        set_active: model.config.close_on_focus_loss,
-                                        connect_state_set[sender] => move |_, state| {
-                                            sender.input(AppMsg::SetCloseOnFocusLoss(state));
-                                            gtk::glib::Propagation::Proceed
-                                        }
-                                    },
-                                },
-
-                                // Apply globally
-                                gtk::Button {
-                                    add_css_class: "just-connect-btn",
-                                    #[watch]
-                                    set_label: i18n::settings_apply_global(model.config.language),
-                                    connect_clicked => AppMsg::ApplyGlobalStyle,
                                 },
 
                                 gtk::Label {
@@ -1176,9 +1188,17 @@ impl SimpleComponent for BatteryApp {
                     open_file_safe(&style_path);
                 }
             }
-            AppMsg::SetLanguage(lang) => {
-                self.config.language = lang;
-                self.save_and_feedback();
+            AppMsg::ReloadCss => {
+                config::apply_css(&self.config);
+                self.settings_feedback =
+                    Some(i18n::settings_css_reloaded(self.config.language).to_string());
+            }
+            AppMsg::ToggleLanguage => {
+                self.config.language = match self.config.language {
+                    Language::Pt => Language::En,
+                    Language::En => Language::Pt,
+                };
+                self.config.save();
             }
             AppMsg::ApplyPreset(preset) => {
                 self.config.apply_preset(preset);

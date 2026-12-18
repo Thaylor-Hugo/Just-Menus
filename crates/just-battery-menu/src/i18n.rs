@@ -21,6 +21,13 @@ pub fn menu_tooltip(lang: Language) -> &'static str {
     }
 }
 
+pub fn language_tooltip(lang: Language) -> &'static str {
+    match lang {
+        Language::Pt => "Alternar idioma (PT/EN)",
+        Language::En => "Switch language (PT/EN)",
+    }
+}
+
 pub fn menu_settings(lang: Language) -> &'static str {
     match lang {
         Language::Pt => "Personalização",
@@ -232,10 +239,45 @@ pub fn settings_title(lang: Language) -> &'static str {
     }
 }
 
-pub fn settings_language(lang: Language) -> &'static str {
+pub fn settings_appearance_section(lang: Language) -> &'static str {
     match lang {
-        Language::Pt => "Idioma",
-        Language::En => "Language",
+        Language::Pt => "Aparência",
+        Language::En => "Appearance",
+    }
+}
+
+pub fn settings_position_section(lang: Language) -> &'static str {
+    match lang {
+        Language::Pt => "Janela e posição",
+        Language::En => "Window & position",
+    }
+}
+
+pub fn settings_behavior_section(lang: Language) -> &'static str {
+    match lang {
+        Language::Pt => "Comportamento",
+        Language::En => "Behavior",
+    }
+}
+
+pub fn settings_files_section(lang: Language) -> &'static str {
+    match lang {
+        Language::Pt => "Arquivos",
+        Language::En => "Files",
+    }
+}
+
+pub fn settings_reload_css(lang: Language) -> &'static str {
+    match lang {
+        Language::Pt => "Recarregar CSS",
+        Language::En => "Reload CSS",
+    }
+}
+
+pub fn settings_css_reloaded(lang: Language) -> &'static str {
+    match lang {
+        Language::Pt => "CSS recarregado",
+        Language::En => "CSS reloaded",
     }
 }
 

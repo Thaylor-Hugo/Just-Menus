@@ -116,6 +116,7 @@ pub enum AppMsg {
     HiddenFormChanged,
     SubmitHiddenNetwork,
     EscapePressed,
+    CloseWindow,
     Disconnect,
     Forget(String),
     ToggleExpandRow(WifiNetwork),
@@ -291,6 +292,18 @@ impl SimpleComponent for WifiApp {
                             set_valign: gtk::Align::Center,
                             add_css_class: "wifi-icon-btn",
                             set_popover: Some(&model.menu_popover),
+                        },
+
+                        gtk::Button {
+                            set_icon_name: "window-close-symbolic",
+                            #[watch]
+                            set_tooltip_text: Some(match model.config.language {
+                                Language::Pt => "Fechar",
+                                Language::En => "Close",
+                            }),
+                            set_valign: gtk::Align::Center,
+                            add_css_class: "wifi-icon-btn",
+                            connect_clicked => AppMsg::CloseWindow,
                         },
                     },
 
@@ -1660,6 +1673,9 @@ impl SimpleComponent for WifiApp {
                 } else {
                     relm4::main_application().quit();
                 }
+            }
+            AppMsg::CloseWindow => {
+                relm4::main_application().quit();
             }
             AppMsg::Disconnect => {
                 self.connect_requested = false;
