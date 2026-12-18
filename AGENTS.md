@@ -12,8 +12,6 @@ Cargo Workspace (Rust edition 2024) com menus GTK4 + Relm4 `0.10.0` + `gtk4-laye
 - `crates/just-battery-menu/` — Menu de bateria, brilho, perfil de energia e modo conservação (`UPower`, `logind`, `power-profiles-daemon`, sysfs IdeaPad ACPI).
 - `packaging/` — Split package oficial (`PKGBUILD`) e regra `udev` opcional para modo conservação (`99-ideapad-conservation.rules`, `install-conservation-udev.sh`).
 
-> Nota: `crates/just-wifi-menu/` e `crates/just-bluetooth-menu/` ainda contêm `packaging/` e `README.md` legados pré-monorepo. O `PKGBUILD` oficial é o da raiz (`packaging/PKGBUILD`).
-
 ## Regras Obrigatórias
 
 1. **Reutilize `just-menu-core`:**

@@ -68,9 +68,6 @@ Just-My/
             └── ui/mod.rs
 ```
 
-> [!NOTE]
-> `crates/just-wifi-menu/` e `crates/just-bluetooth-menu/` ainda mantêm arquivos `packaging/PKGBUILD`, `.gitignore` e `README.md` legados da importação pré-monorepo. O empacotamento oficial do workspace fica em [`packaging/PKGBUILD`](../packaging/PKGBUILD).
-
 ### Regras para Criar um Novo Menu (`crates/just-<dominio>-menu`)
 1. Adicionar `"crates/just-<dominio>-menu"` em `members` no [`Cargo.toml`](../Cargo.toml) raiz.
 2. Usar `just-menu-core.workspace = true` e reutilizar `CoreConfig`, `load_cascaded`, `apply_css`, `configure_layer_shell`, `apply_layer_anchor`, `setup_close_handlers`, `rgba_to_hex`, `disable_scroll_until_focused`, `open_file_safe` e `open_uri_safe`.
