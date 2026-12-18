@@ -1,0 +1,11 @@
+# Regra udev opcional para permitir que usuários do grupo `wheel`
+# alternem o Modo Conservação (Lenovo IdeaPad ACPI) sem sudo.
+#
+# Instalação opcional:
+#   ./packaging/install-conservation-udev.sh
+# ou manualmente:
+#   sudo install -Dm644 packaging/99-ideapad-conservation.rules /etc/udev/rules.d/99-ideapad-conservation.rules
+#   sudo udevadm control --reload-rules
+#   sudo udevadm trigger --subsystem-match=platform
+
+ACTION=="add", SUBSYSTEM=="platform", DRIVER=="ideapad_acpi", TEST=="conservation_mode", RUN+="/bin/sh -c 'chgrp wheel %S%p/conservation_mode && chmod 664 %S%p/conservation_mode'"

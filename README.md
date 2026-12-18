@@ -30,3 +30,13 @@ cargo install --path crates/just-wifi-menu
 cargo install --path crates/just-bluetooth-menu
 cargo install --path crates/just-battery-menu
 ```
+
+## Opcional: Modo Conservação sem `sudo` (Lenovo IdeaPad)
+
+Para notebooks Lenovo IdeaPad com suporte a `conservation_mode`, você pode instalar opcionalmente a regra `udev` que libera escrita para o grupo `wheel` (dispensando `sudo` no `just-battery-menu`):
+
+```bash
+./packaging/install-conservation-udev.sh
+```
+
+O arquivo da regra fica em [`packaging/99-ideapad-conservation.rules`](packaging/99-ideapad-conservation.rules).
