@@ -1595,5 +1595,6 @@ fn spawn_backend_worker(
 
 pub fn run_gui(config: AppConfig) {
     let app = RelmApp::new("dev.thaylor.JustBatteryMenu");
-    app.run::<BatteryApp>(config);
+    app.with_args(vec!["just-battery-menu".to_string()])
+        .run::<BatteryApp>(config);
 }
