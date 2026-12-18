@@ -4,6 +4,7 @@ members = [
     "crates/just-menu-core",
     "crates/just-wifi-menu",
     "crates/just-bluetooth-menu",
+    "crates/just-battery-menu",
 ]
 
 [workspace.package]

@@ -7,13 +7,14 @@ Monorepo em **Cargo Workspace** reunindo os menus de controle para **Hyprland / 
 * [`crates/just-menu-core`](crates/just-menu-core) — Biblioteca compartilhada (configuração em cascata, tema CSS, `gtk4-layer-shell`, proteção de scroll em `SpinButton`, handlers de foco/`Esc` e presets).
 * [`crates/just-wifi-menu`](crates/just-wifi-menu) — Menu Wi-Fi via `NetworkManager` D-Bus (`just-wifi-menu`).
 * [`crates/just-bluetooth-menu`](crates/just-bluetooth-menu) — Menu Bluetooth via `BlueZ` D-Bus com `Agent1` (`just-bluetooth-menu`).
+* [`crates/just-battery-menu`](crates/just-battery-menu) — Menu de bateria, perfil de energia, modo conservação e brilho via `UPower`, `power-profiles-daemon` e `logind` D-Bus (`just-battery-menu`).
 * [`docs/`](docs) — Revisão técnica ([review.md](docs/review.md)) e padrão arquitetural ([arquitetura-design.md](docs/arquitetura-design.md)).
-* [`packaging/PKGBUILD`](packaging/PKGBUILD) — Split package Arch/CachyOS (`just-wifi-menu`, `just-bluetooth-menu`, `just-menus`).
+* [`packaging/PKGBUILD`](packaging/PKGBUILD) — Split package Arch/CachyOS (`just-wifi-menu`, `just-bluetooth-menu`, `just-battery-menu`, `just-menus`).
 
 ## Customização em Camadas (Global + Exclusiva)
 
 1. **Global do ecossistema (opcional):** `~/.config/just-menus/config.toml` e `~/.config/just-menus/style.css` — qualquer ajuste aqui (cores, idioma, bordas, margens, âncora) aplica-se a todos os menus.
-2. **Exclusiva por menu:** `~/.config/just-wifi-menu/` e `~/.config/just-bluetooth-menu/` — sobrescrevem apenas o que for específico daquele menu.
+2. **Exclusiva por menu:** `~/.config/just-wifi-menu/`, `~/.config/just-bluetooth-menu/` e `~/.config/just-battery-menu/` — sobrescrevem apenas o que for específico daquele menu.
 
 Na aba **Personalização** de qualquer menu, o botão **"Aplicar estilo/layout a todos os menus (just-menus)"** grava suas preferências visuais atuais em `~/.config/just-menus/config.toml`.
 
@@ -27,4 +28,5 @@ cargo build --release --workspace
 # Instalar apenas um menu ou todos
 cargo install --path crates/just-wifi-menu
 cargo install --path crates/just-bluetooth-menu
+cargo install --path crates/just-battery-menu
 ```

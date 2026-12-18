@@ -3,6 +3,24 @@
 version = 4
 
 [[package]]
+name = "Just-Battery-Menu"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "futures",
+ "gtk4",
+ "gtk4-layer-shell",
+ "just-menu-core",
+ "relm4",
+ "serde",
+ "tokio",
+ "toml 0.8.23",
+ "tracing",
+ "tracing-subscriber",
+ "zbus",
+]
+
+[[package]]
 name = "Just-Bluetooth-Menu"
 version = "0.1.0"
 dependencies = [

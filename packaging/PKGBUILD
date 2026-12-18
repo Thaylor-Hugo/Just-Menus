@@ -1,6 +1,6 @@
 # Maintainer: thaylor
 pkgbase=just-menus
-pkgname=('just-wifi-menu' 'just-bluetooth-menu' 'just-menus')
+pkgname=('just-wifi-menu' 'just-bluetooth-menu' 'just-battery-menu' 'just-menus')
 pkgver=1.0.0
 pkgrel=1
 arch=('x86_64')
@@ -29,7 +29,14 @@ package_just-bluetooth-menu() {
     install -Dm755 "target/release/just-bluetooth-menu" "$pkgdir/usr/bin/just-bluetooth-menu"
 }
 
+package_just-battery-menu() {
+    pkgdesc="Menu de bateria, perfil de energia e brilho em GTK4 + Relm4 + zbus para Wayland/Hyprland"
+    depends=('gtk4' 'gtk4-layer-shell' 'upower' 'power-profiles-daemon')
+    cd "$startdir/.."
+    install -Dm755 "target/release/just-battery-menu" "$pkgdir/usr/bin/just-battery-menu"
+}
+
 package_just-menus() {
     pkgdesc="Meta-pacote para todo o ecossistema Just-*-Menu"
-    depends=('just-wifi-menu' 'just-bluetooth-menu')
+    depends=('just-wifi-menu' 'just-bluetooth-menu' 'just-battery-menu')
 }
