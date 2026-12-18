@@ -8,7 +8,8 @@ Monorepo em **Cargo Workspace** reunindo os menus de controle para **Hyprland / 
 * [`crates/just-wifi-menu`](crates/just-wifi-menu) — Menu Wi-Fi via `NetworkManager` D-Bus (`just-wifi-menu`).
 * [`crates/just-bluetooth-menu`](crates/just-bluetooth-menu) — Menu Bluetooth via `BlueZ` D-Bus com `Agent1` (`just-bluetooth-menu`).
 * [`crates/just-battery-menu`](crates/just-battery-menu) — Menu de bateria, perfil de energia, modo conservação e brilho via `UPower`, `power-profiles-daemon` e `logind` D-Bus (`just-battery-menu`).
-* [`docs/`](docs) — Revisão técnica ([review.md](docs/review.md)) e padrão arquitetural ([arquitetura-design.md](docs/arquitetura-design.md)).
+* [`docs/`](docs) — Padrão arquitetural e de design ([arquitetura-design.md](docs/arquitetura-design.md)).
+* [`AGENTS.md`](AGENTS.md) — Guia rápido e regras obrigatórias para agentes de código.
 * [`packaging/PKGBUILD`](packaging/PKGBUILD) — Split package Arch/CachyOS (`just-wifi-menu`, `just-bluetooth-menu`, `just-battery-menu`, `just-menus`).
 
 ## Customização em Camadas (Global + Exclusiva)
